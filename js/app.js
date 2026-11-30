@@ -10,21 +10,29 @@ import { evaluateAtsScore, optimizeProfileFor100Ats } from './ats-engine.js';
 import { downloadResumeAsPdf, printResumeNative, downloadResumeAsHtml, buildStandaloneResumeHtml } from './pdf-export.js';
 import { PdfCanvasEditor } from './pdf-canvas-editor.js';
 import { parsePdfResume, saveDynamicProfile, getSavedDynamicProfile, clearDynamicProfile } from './resume-parser.js';
+import { ReconstructionClient } from './reconstruction-client.js';
+import { DocumentModelStore } from './document-model.js';
+import { FabricPdfStudio } from './fabric-pdf-studio.js';
 
 // Application State
 const state = {
   currentView: 'entry',
+  studioMode: 'ats', // 'ats' | 'reconstruction'
   targetRole: 'Software Development Engineer',
   selectedArchetypeId: 'developer',
   currentProfile: null,
   customProfile: null,
   customPdfLoaded: false,
+  uploadedFile: null,
   activeModelName: 'BioTailr Dynamic AI Engine',
   atsData: null,
   liveEdit: true
 };
 
 let pdfEditor = null;
+let reconstructionClient = null;
+let docStore = null;
+let fabricStudio = null;
 
 document.addEventListener('DOMContentLoaded', () => {
   initApp();
@@ -40,7 +48,22 @@ function initApp() {
   initStudioSplitter();
   bindPdfUploadEvents();
 
-  // Initialize In-Browser PDF Canvas Direct Editor
+  // Initialize Native-First PDF Reconstruction Studio (Fabric.js + PDF.js + DocumentModel)
+  reconstructionClient = new ReconstructionClient();
+  docStore = new DocumentModelStore();
+  const reconViewport = document.getElementById('recon-canvas-viewport');
+  if (reconViewport) {
+    fabricStudio = new FabricPdfStudio({
+      container: reconViewport,
+      store: docStore,
+      client: reconstructionClient,
+      onSelectionChange: renderSelectedObjectInspector,
+      onStateChange: handleReconstructionStateChange
+    });
+  }
+  bindReconstructionEvents();
+
+  // Initialize In-Browser PDF Canvas Direct Editor (ATS Template Mode)
   const pdfViewport = document.getElementById('pdf-canvas-viewport');
   if (pdfViewport) {
     pdfEditor = new PdfCanvasEditor({
@@ -66,6 +89,10 @@ function initApp() {
   window.BioTailrApp = {
     state,
     get pdfEditor() { return pdfEditor; },
+    get fabricStudio() { return fabricStudio; },
+    get docStore() { return docStore; },
+    get reconstructionClient() { return reconstructionClient; },
+    setStudioMode,
     ensurePdfCanvasLoaded,
     handlePdfTextChange
   };
@@ -267,12 +294,16 @@ export function showView(viewName) {
   const screens = ['entry', 'landing', 'try-now', 'studio'];
 
   if (viewName === 'studio') {
-    if (!state.currentProfile) {
-      const baseProfile = RESUME_ARCHETYPES[state.selectedArchetypeId].profile;
-      state.currentProfile = optimizeProfileFor100Ats(baseProfile, state.targetRole, state.selectedArchetypeId);
-      state.atsData = evaluateAtsScore(state.currentProfile, state.targetRole, state.selectedArchetypeId);
+    if (state.studioMode === 'reconstruction' && docStore?.getModel()) {
+      setStudioMode('reconstruction');
+    } else {
+      if (!state.currentProfile) {
+        const baseProfile = RESUME_ARCHETYPES[state.selectedArchetypeId].profile;
+        state.currentProfile = optimizeProfileFor100Ats(baseProfile, state.targetRole, state.selectedArchetypeId);
+        state.atsData = evaluateAtsScore(state.currentProfile, state.targetRole, state.selectedArchetypeId);
+      }
+      renderStudioWorkspace();
     }
-    renderStudioWorkspace();
   }
 
   screens.forEach(s => {
@@ -439,7 +470,8 @@ async function executeTailoringFlow(targetRole, refinements = '') {
     updateProcessingStep(4, 'completed');
     await delay(250);
 
-    // Render Studio Workspace
+    // Render Studio Workspace in ATS Tailor Mode
+    setStudioMode('ats');
     renderStudioWorkspace();
     showProcessingOverlay(false);
     showView('studio');
@@ -672,12 +704,16 @@ export function getResumeDownloadFilename(extension = 'pdf', explicitArchetype =
  * Studio Toolbar & Correction Assistant Events
  */
 function bindStudioEvents() {
-  // Download PDF Button: Direct PDF-Lib binary compilation
+  // Download PDF Button: Selective Native PDF Reconstruction in reconstruction mode, or PDF-Lib/html2pdf in ATS mode
   const btnDownloadPdf = document.getElementById('btn-download-pdf');
   const btnPdfDownloadAction = document.getElementById('btn-pdf-download-action');
   [btnDownloadPdf, btnPdfDownloadAction].forEach(btn => {
     if (btn) {
       btn.addEventListener('click', async () => {
+        if (state.studioMode === 'reconstruction' && docStore?.getModel()) {
+          await exportReconstructionPdf();
+          return;
+        }
         const filename = getResumeDownloadFilename('pdf');
         if (pdfEditor) {
           const ok = await pdfEditor.downloadCompiledPdf(filename);
@@ -697,6 +733,11 @@ function bindStudioEvents() {
 
   if (btnZoomIn) {
     btnZoomIn.addEventListener('click', async () => {
+      if (state.studioMode === 'reconstruction' && fabricStudio) {
+        await fabricStudio.setZoom(fabricStudio.zoom + 0.15);
+        if (zoomLabel) zoomLabel.textContent = `${Math.round(fabricStudio.zoom * 100)}%`;
+        return;
+      }
       if (pdfEditor) {
         await pdfEditor.zoomIn();
         if (zoomLabel) zoomLabel.textContent = `${Math.round(pdfEditor.scale * 100)}%`;
@@ -706,6 +747,11 @@ function bindStudioEvents() {
 
   if (btnZoomOut) {
     btnZoomOut.addEventListener('click', async () => {
+      if (state.studioMode === 'reconstruction' && fabricStudio) {
+        await fabricStudio.setZoom(fabricStudio.zoom - 0.15);
+        if (zoomLabel) zoomLabel.textContent = `${Math.round(fabricStudio.zoom * 100)}%`;
+        return;
+      }
       if (pdfEditor) {
         await pdfEditor.zoomOut();
         if (zoomLabel) zoomLabel.textContent = `${Math.round(pdfEditor.scale * 100)}%`;
@@ -715,6 +761,11 @@ function bindStudioEvents() {
 
   if (btnZoomReset) {
     btnZoomReset.addEventListener('click', async () => {
+      if (state.studioMode === 'reconstruction' && fabricStudio) {
+        await fabricStudio.setZoom(1.15);
+        if (zoomLabel) zoomLabel.textContent = '115%';
+        return;
+      }
       if (pdfEditor) {
         await pdfEditor.setScale(1.35);
         if (zoomLabel) zoomLabel.textContent = '135%';
@@ -728,12 +779,20 @@ function bindStudioEvents() {
 
   if (btnPrevPage) {
     btnPrevPage.addEventListener('click', async () => {
+      if (state.studioMode === 'reconstruction' && fabricStudio) {
+        await fabricStudio.setPage(fabricStudio.currentPageIndex - 1);
+        return;
+      }
       if (pdfEditor) await pdfEditor.prevPage();
     });
   }
 
   if (btnNextPage) {
     btnNextPage.addEventListener('click', async () => {
+      if (state.studioMode === 'reconstruction' && fabricStudio) {
+        await fabricStudio.setPage(fabricStudio.currentPageIndex + 1);
+        return;
+      }
       if (pdfEditor) await pdfEditor.nextPage();
     });
   }
@@ -947,28 +1006,30 @@ function bindStudioEvents() {
  * Resume Content Editor: Form Binding & Event Handlers
  */
 function bindEditorEvents() {
-  // Sidebar tab switcher (100% ATS Rules vs Edit Content)
+  // Sidebar tab switcher (PDF Inspector vs 100% ATS Rules vs Edit Content)
+  const btnStabInspector = document.getElementById('btn-stab-inspector');
   const btnStabRules = document.getElementById('btn-stab-rules');
   const btnStabEditor = document.getElementById('btn-stab-editor');
+  const panelInspector = document.getElementById('panel-sidebar-inspector');
   const panelRules = document.getElementById('panel-sidebar-rules');
   const panelEditor = document.getElementById('panel-sidebar-editor');
 
-  if (btnStabRules && btnStabEditor && panelRules && panelEditor) {
-    btnStabRules.addEventListener('click', () => {
-      btnStabRules.classList.add('active');
-      btnStabEditor.classList.remove('active');
-      panelRules.style.display = 'flex';
-      panelEditor.style.display = 'none';
+  const activateSidebarTab = (tabName) => {
+    [
+      [btnStabInspector, panelInspector, 'inspector'],
+      [btnStabRules, panelRules, 'rules'],
+      [btnStabEditor, panelEditor, 'editor']
+    ].forEach(([btn, panel, key]) => {
+      const active = key === tabName;
+      if (btn) btn.classList.toggle('active', active);
+      if (panel) panel.style.display = active ? 'flex' : 'none';
     });
+    if (tabName === 'editor') populateResumeEditor();
+  };
 
-    btnStabEditor.addEventListener('click', () => {
-      btnStabEditor.classList.add('active');
-      btnStabRules.classList.remove('active');
-      panelRules.style.display = 'none';
-      panelEditor.style.display = 'flex';
-      populateResumeEditor();
-    });
-  }
+  if (btnStabInspector) btnStabInspector.addEventListener('click', () => activateSidebarTab('inspector'));
+  if (btnStabRules) btnStabRules.addEventListener('click', () => activateSidebarTab('rules'));
+  if (btnStabEditor) btnStabEditor.addEventListener('click', () => activateSidebarTab('editor'));
 
   // Save buttons (Top & Bottom)
   const btnSaveTop = document.getElementById('btn-save-editor-top');
@@ -1719,7 +1780,9 @@ function setupDragAndDrop(element, onFileDrop) {
 }
 
 /**
- * Handles PDF File selection and executes direct PDF Canvas loading and parsing
+ * Handles PDF File selection and executes Native-First PDF Reconstruction
+ * (preserving original layout, fonts, columns, images, vectors, and scanned pages).
+ * Does NOT rewrite content or replace the design with an ATS template.
  */
 async function handleUploadedPdfFile(file, context = 'landing') {
   if (!file) return;
@@ -1730,7 +1793,6 @@ async function handleUploadedPdfFile(file, context = 'landing') {
     return;
   }
 
-  // Set UI progress indicators
   const setProgress = (text, pct) => {
     ['landing', 'trynow'].forEach(pfx => {
       const pBox = document.getElementById(`${pfx}-upload-progress`);
@@ -1743,54 +1805,587 @@ async function handleUploadedPdfFile(file, context = 'landing') {
   };
 
   try {
-    setProgress('Extracting taxonomy for 100% ATS scoring...', 45);
-    const { profile, html } = await parsePdfResume(file, (msg, pct) => {
-      setProgress(msg, Math.max(30, pct));
+    state.uploadedFile = file;
+    setProgress('Inspecting & reconstructing original PDF structure...', 25);
+
+    const reconResult = await reconstructionClient.reconstructPdf(file, (msg, pct) => {
+      setProgress(msg, Math.max(20, pct));
     });
 
-    state.customProfile = profile;
-    state.targetRole = profile.title || state.targetRole || 'Software Engineer';
-    state.selectedArchetypeId = matchArchetype(state.targetRole);
-    state.currentProfile = optimizeProfileFor100Ats(profile, state.targetRole, state.selectedArchetypeId);
-    state.atsData = evaluateAtsScore(state.currentProfile, state.targetRole, state.selectedArchetypeId);
-    state.liveEdit = true;
     state.customPdfLoaded = true;
+    setStudioMode('reconstruction');
 
-    // Load directly into the editable PDF Resume Document Editor
-    if (pdfEditor) {
-      pdfEditor.loadProfile(state.currentProfile, file.name);
+    if (fabricStudio) {
+      await fabricStudio.loadReconstruction(reconResult);
     }
 
-    // Update Try Now input if present
-    const roleInput = document.getElementById('input-target-role');
-    if (roleInput && profile.title) {
-      roleInput.value = profile.title;
-    }
+    // Update UI pills cleanly with actual filename & page metadata
+    const page0 = reconResult.model?.pages?.[0];
+    const kindLabel = page0?.classification?.kind ? page0.classification.kind.replace('_', ' ') : 'PDF';
+    const pillLabel = `PDF Reconstructed: ${file.name} (${reconResult.model?.page_count || 1}p · ${kindLabel})`;
+    ['landing', 'trynow'].forEach(pfx => {
+      const pill = document.getElementById(`${pfx}-profile-pill`);
+      const txt = document.getElementById(`${pfx}-pill-text`);
+      if (pill && txt) {
+        txt.textContent = pillLabel;
+        pill.style.display = 'inline-flex';
+      }
+    });
+    const studioBtnText = document.getElementById('studio-upload-btn-text');
+    if (studioBtnText) studioBtnText.textContent = 'Change PDF';
 
-    updateDynamicUploadUi(profile);
+    const roleLabel = document.getElementById('studio-role-badge');
+    if (roleLabel) roleLabel.textContent = `Original PDF: ${file.name}`;
 
-    // Save profile to local storage & broadcast
-    saveDynamicProfile(profile, html);
+    renderReconstructionSummary(reconResult.model);
 
-    // Hide progress bars
     setTimeout(() => {
       ['landing', 'trynow'].forEach(pfx => {
         const pBox = document.getElementById(`${pfx}-upload-progress`);
         if (pBox) pBox.style.display = 'none';
       });
-    }, 400);
+    }, 350);
 
-    // Render Studio Workspace and switch view
-    renderStudioWorkspace();
     showView('studio');
-
   } catch (err) {
-    console.error('PDF parsing error:', err);
-    alert('Could not parse resume PDF: ' + err.message);
+    console.error('PDF reconstruction error:', err);
+    alert('Could not reconstruct PDF: ' + err.message);
     ['landing', 'trynow'].forEach(pfx => {
       const pBox = document.getElementById(`${pfx}-upload-progress`);
       if (pBox) pBox.style.display = 'none';
     });
+  }
+}
+
+/**
+ * Switches Studio UI between 'reconstruction' (Original PDF Editor) and 'ats' (ATS Template Mode)
+ */
+function setStudioMode(mode) {
+  state.studioMode = mode === 'reconstruction' ? 'reconstruction' : 'ats';
+  const isRecon = state.studioMode === 'reconstruction';
+
+  const reconShell = document.getElementById('reconstruction-studio-shell');
+  const atsViewport = document.getElementById('pdf-canvas-viewport');
+  const atsHint = document.getElementById('ats-edit-hint-banner');
+  const btnInspector = document.getElementById('btn-stab-inspector');
+  const btnRules = document.getElementById('btn-stab-rules');
+  const btnEditor = document.getElementById('btn-stab-editor');
+  const panelInspector = document.getElementById('panel-sidebar-inspector');
+  const panelRules = document.getElementById('panel-sidebar-rules');
+  const panelEditor = document.getElementById('panel-sidebar-editor');
+
+  if (reconShell) reconShell.style.display = isRecon ? 'flex' : 'none';
+  if (atsViewport) atsViewport.style.display = isRecon ? 'none' : 'block';
+  if (atsHint) atsHint.style.display = isRecon ? 'none' : 'flex';
+  if (btnInspector) btnInspector.style.display = isRecon || docStore?.getModel() ? 'inline-flex' : 'none';
+
+  if (isRecon) {
+    if (btnInspector) btnInspector.classList.add('active');
+    if (btnRules) btnRules.classList.remove('active');
+    if (btnEditor) btnEditor.classList.remove('active');
+    if (panelInspector) panelInspector.style.display = 'flex';
+    if (panelRules) panelRules.style.display = 'none';
+    if (panelEditor) panelEditor.style.display = 'none';
+  } else {
+    if (btnInspector) btnInspector.classList.remove('active');
+    if (btnRules) btnRules.classList.add('active');
+    if (btnEditor) btnEditor.classList.remove('active');
+    if (panelInspector) panelInspector.style.display = 'none';
+    if (panelRules) panelRules.style.display = 'flex';
+    if (panelEditor) panelEditor.style.display = 'none';
+  }
+}
+
+function bindReconstructionEvents() {
+  // View mode switchers
+  const setModeBtn = (activeId, mode) => {
+    ['btn-recon-view-editable', 'btn-recon-view-original', 'btn-recon-view-split'].forEach(id => {
+      document.getElementById(id)?.classList.toggle('active', id === activeId);
+    });
+    fabricStudio?.setViewMode(mode);
+  };
+  document.getElementById('btn-recon-view-editable')?.addEventListener('click', () => setModeBtn('btn-recon-view-editable', 'editable'));
+  document.getElementById('btn-recon-view-original')?.addEventListener('click', () => setModeBtn('btn-recon-view-original', 'original_pdf'));
+  document.getElementById('btn-recon-view-split')?.addEventListener('click', () => setModeBtn('btn-recon-view-split', 'split_compare'));
+
+  // Add objects
+  document.getElementById('btn-recon-add-text')?.addEventListener('click', () => fabricStudio?.addText('New Text Block'));
+  document.getElementById('btn-recon-add-rect')?.addEventListener('click', () => fabricStudio?.addShape('rect'));
+  document.getElementById('btn-recon-add-line')?.addEventListener('click', () => fabricStudio?.addShape('line'));
+
+  const imgInput = document.getElementById('input-recon-add-image');
+  document.getElementById('btn-recon-add-image')?.addEventListener('click', () => imgInput?.click());
+  imgInput?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    if (f) fabricStudio?.addImageFromFile(f);
+    e.target.value = '';
+  });
+  document.getElementById('btn-recon-crop-image')?.addEventListener('click', () => fabricStudio?.cropSelectedImage('inset10'));
+  document.getElementById('btn-recon-reset-crop')?.addEventListener('click', () => fabricStudio?.cropSelectedImage('reset'));
+
+  // History, layering, grouping, delete
+  document.getElementById('btn-recon-undo')?.addEventListener('click', () => fabricStudio?.undo());
+  document.getElementById('btn-recon-redo')?.addEventListener('click', () => fabricStudio?.redo());
+  document.getElementById('btn-recon-forward')?.addEventListener('click', () => fabricStudio?.bringForwardSelected());
+  document.getElementById('btn-recon-backward')?.addEventListener('click', () => fabricStudio?.sendBackwardSelected());
+  document.getElementById('btn-recon-group')?.addEventListener('click', () => fabricStudio?.groupSelected());
+  document.getElementById('btn-recon-ungroup')?.addEventListener('click', () => fabricStudio?.ungroupSelected());
+  document.getElementById('btn-recon-delete')?.addEventListener('click', () => fabricStudio?.deleteSelected());
+
+  // Selected object style controls
+  const closeReconPopovers = (exceptId = null) => {
+    ['recon-spacing-popover', 'recon-transparency-popover', 'recon-position-popover'].forEach((id) => {
+      if (id === exceptId) return;
+      const el = document.getElementById(id);
+      if (el) {
+        el.hidden = true;
+        el.style.display = 'none';
+        el.classList.remove('is-open', 'open');
+      }
+    });
+    if (exceptId !== 'recon-spacing-popover') document.getElementById('btn-recon-spacing')?.classList.remove('is-active');
+    if (exceptId !== 'recon-transparency-popover') document.getElementById('btn-recon-transparency')?.classList.remove('is-active');
+    if (exceptId !== 'recon-position-popover') document.getElementById('btn-recon-position')?.classList.remove('is-active');
+  };
+
+  const toggleReconPopover = (btnId, popId) => {
+    const pop = document.getElementById(popId);
+    const btn = document.getElementById(btnId);
+    if (!pop) return;
+    const isCurrentlyOpen = !pop.hidden && getComputedStyle(pop).display !== 'none';
+    closeReconPopovers(isCurrentlyOpen ? null : popId);
+    const nextOpen = !isCurrentlyOpen;
+    pop.hidden = !nextOpen;
+    pop.style.display = nextOpen ? 'block' : 'none';
+    pop.classList.toggle('is-open', nextOpen);
+    pop.classList.toggle('open', nextOpen);
+    btn?.classList.toggle('is-active', nextOpen);
+  };
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.recon-pop-anchor')) {
+      closeReconPopovers();
+    }
+  });
+
+  const syncToolbarButtonStates = () => {
+    const active = fabricStudio?.fabricCanvas?.getActiveObject();
+    if (!active) return;
+    document.getElementById('btn-recon-bold')?.classList.toggle('is-active', active.fontWeight === 'bold');
+    document.getElementById('btn-recon-italic')?.classList.toggle('is-active', active.fontStyle === 'italic');
+    document.getElementById('btn-recon-underline')?.classList.toggle('is-active', !!active.underline);
+    document.getElementById('btn-recon-strike')?.classList.toggle('is-active', !!active.linethrough);
+    const align = active.textAlign || 'left';
+    ['left', 'center', 'right'].forEach((dir) => {
+      document.getElementById(`btn-recon-align-${dir}`)?.classList.toggle('is-active', align === dir);
+      document.getElementById(`recon-style-align-${dir}`)?.classList.toggle('is-active', align === dir);
+    });
+  };
+
+  document.getElementById('recon-style-font')?.addEventListener('change', (e) => {
+    fabricStudio?.updateSelectedStyle({ font_family: e.target.value, mapped_font_family: e.target.value });
+  });
+  document.getElementById('recon-style-size')?.addEventListener('change', (e) => {
+    const val = parseFloat(e.target.value);
+    if (!Number.isNaN(val) && val >= 5) fabricStudio?.updateSelectedStyle({ font_size: val });
+  });
+  const stepFontSize = (delta) => {
+    const sIn = document.getElementById('recon-style-size');
+    const active = fabricStudio?.fabricCanvas?.getActiveObject();
+    const cur = parseFloat(sIn?.value || active?.fontSize || 10) || 10;
+    const next = Math.max(5, Math.min(200, Math.round((cur + delta) * 2) / 2));
+    if (sIn) sIn.value = next;
+    fabricStudio?.updateSelectedStyle({ font_size: next });
+  };
+  document.getElementById('btn-recon-size-dec')?.addEventListener('click', () => stepFontSize(-1));
+  document.getElementById('btn-recon-size-inc')?.addEventListener('click', () => stepFontSize(1));
+  document.getElementById('btn-recon-bold')?.addEventListener('click', () => {
+    const active = fabricStudio?.fabricCanvas?.getActiveObject();
+    const nextWeight = active?.fontWeight === 'bold' ? 'normal' : 'bold';
+    fabricStudio?.updateSelectedStyle({ font_weight: nextWeight });
+    syncToolbarButtonStates();
+  });
+  document.getElementById('btn-recon-italic')?.addEventListener('click', () => {
+    const active = fabricStudio?.fabricCanvas?.getActiveObject();
+    const nextStyle = active?.fontStyle === 'italic' ? 'normal' : 'italic';
+    fabricStudio?.updateSelectedStyle({ font_style: nextStyle });
+    syncToolbarButtonStates();
+  });
+  document.getElementById('btn-recon-underline')?.addEventListener('click', () => {
+    const active = fabricStudio?.fabricCanvas?.getActiveObject();
+    fabricStudio?.updateSelectedStyle({ underline: !active?.underline });
+    syncToolbarButtonStates();
+  });
+  document.getElementById('btn-recon-strike')?.addEventListener('click', () => {
+    const active = fabricStudio?.fabricCanvas?.getActiveObject();
+    fabricStudio?.updateSelectedStyle({ linethrough: !active?.linethrough });
+    syncToolbarButtonStates();
+  });
+  document.getElementById('btn-recon-case')?.addEventListener('click', () => {
+    fabricStudio?.toggleTextCase?.();
+  });
+  document.getElementById('btn-recon-list')?.addEventListener('click', () => {
+    fabricStudio?.toggleBulletList?.();
+  });
+  document.getElementById('recon-style-color')?.addEventListener('input', (e) => {
+    fabricStudio?.updateSelectedStyle({ color: e.target.value, fill_color: e.target.value });
+  });
+  ['left', 'center', 'right'].forEach((dir) => {
+    const onAlign = () => {
+      fabricStudio?.updateSelectedStyle({ align: dir });
+      syncToolbarButtonStates();
+    };
+    document.getElementById(`btn-recon-align-${dir}`)?.addEventListener('click', onAlign);
+    document.getElementById(`recon-style-align-${dir}`)?.addEventListener('click', onAlign);
+  });
+
+  // Popover toggles
+  document.getElementById('btn-recon-spacing')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleReconPopover('btn-recon-spacing', 'recon-spacing-popover');
+  });
+  document.getElementById('btn-recon-transparency')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleReconPopover('btn-recon-transparency', 'recon-transparency-popover');
+  });
+  document.getElementById('btn-recon-position')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleReconPopover('btn-recon-position', 'recon-position-popover');
+  });
+  document.getElementById('btn-recon-link-tool')?.addEventListener('click', (e) => {
+    closeReconPopovers();
+    fabricStudio?.openLinkEditor?.(e.currentTarget.getBoundingClientRect());
+  });
+
+  const bindRangePair = (rangeId, numId, onValue) => {
+    const rangeEl = document.getElementById(rangeId);
+    const numEl = document.getElementById(numId);
+    rangeEl?.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      if (numEl) numEl.value = e.target.value;
+      if (!Number.isNaN(val)) onValue(val);
+    });
+    numEl?.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      if (rangeEl && !Number.isNaN(val)) rangeEl.value = e.target.value;
+      if (!Number.isNaN(val)) onValue(val);
+    });
+  };
+  bindRangePair('recon-letter-spacing-range', 'recon-letter-spacing-num', (val) => {
+    fabricStudio?.updateSelectedStyle({ char_spacing: Math.round(val) });
+  });
+  bindRangePair('recon-line-spacing-range', 'recon-line-spacing-num', (val) => {
+    fabricStudio?.updateSelectedStyle({ line_height: val });
+  });
+  bindRangePair('recon-opacity-range', 'recon-opacity-num', (val) => {
+    const clamped = Math.max(0, Math.min(100, val));
+    fabricStudio?.updateSelectedStyle({ opacity: clamped / 100 });
+  });
+
+  document.querySelectorAll('#recon-position-popover [data-layer-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      fabricStudio?.setLayerSelected?.(btn.dataset.layerAction);
+    });
+  });
+  document.querySelectorAll('#recon-position-popover [data-align-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      fabricStudio?.alignSelected?.(btn.dataset.alignAction);
+    });
+  });
+
+  // Validation button
+  document.getElementById('btn-run-recon-validate')?.addEventListener('click', async () => {
+    await runReconstructionValidation();
+  });
+
+  // Explicit opt-in switch to separate ATS Tailor Mode
+  document.getElementById('btn-switch-to-ats-from-recon')?.addEventListener('click', async () => {
+    if (state.uploadedFile) {
+      try {
+        const { profile, html } = await parsePdfResume(state.uploadedFile);
+        state.customProfile = profile;
+        state.targetRole = profile.title || state.targetRole || 'Software Engineer';
+        state.selectedArchetypeId = matchArchetype(state.targetRole);
+        state.currentProfile = optimizeProfileFor100Ats(profile, state.targetRole, state.selectedArchetypeId);
+        state.atsData = evaluateAtsScore(state.currentProfile, state.targetRole, state.selectedArchetypeId);
+        saveDynamicProfile(profile, html);
+      } catch (e) {
+        console.warn('Optional ATS extraction fallback:', e);
+      }
+    }
+    setStudioMode('ats');
+    renderStudioWorkspace();
+  });
+
+  // Keyboard shortcuts (Ctrl+Z / Ctrl+Y / Copy / Paste / Duplicate / Lock / Link / Comment / Delete / Escape)
+  document.addEventListener('keydown', (e) => {
+    if (state.studioMode !== 'reconstruction' || state.currentView !== 'studio') return;
+    if (e.key === 'Escape') {
+      fabricStudio?._hideContextMenu?.();
+      fabricStudio?._hideInlineModal?.();
+      closeReconPopovers();
+      return;
+    }
+    const tag = (document.activeElement?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (fabricStudio?.fabricCanvas?.getActiveObject()?.isEditing) return;
+
+    const key = e.key.toLowerCase();
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && key === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      fabricStudio?.undo();
+    } else if (mod && (key === 'y' || (e.shiftKey && key === 'z'))) {
+      e.preventDefault();
+      fabricStudio?.redo();
+    } else if (mod && e.altKey && key === 'c') {
+      e.preventDefault();
+      fabricStudio?.copyStyleSelected?.();
+    } else if (mod && !e.altKey && !e.shiftKey && key === 'c') {
+      e.preventDefault();
+      fabricStudio?.copySelected?.();
+    } else if (mod && !e.altKey && key === 'v') {
+      e.preventDefault();
+      fabricStudio?.pasteClipboard?.();
+    } else if (mod && !e.altKey && key === 'd') {
+      e.preventDefault();
+      fabricStudio?.duplicateSelected?.();
+    } else if (e.altKey && e.shiftKey && key === 'l') {
+      e.preventDefault();
+      fabricStudio?.toggleLockSelected?.();
+    } else if (mod && !e.altKey && key === 'k') {
+      e.preventDefault();
+      fabricStudio?.openLinkEditor?.();
+    } else if (mod && e.altKey && key === 'n') {
+      e.preventDefault();
+      fabricStudio?.openCommentEditor?.();
+    } else if (e.key === 'Delete') {
+      fabricStudio?.deleteSelected();
+    }
+  });
+}
+
+function handleReconstructionStateChange(evt) {
+  const model = docStore?.getModel();
+  if (!model) return;
+  const pIdx = fabricStudio?.currentPageIndex || 0;
+  const pageDisplay = document.getElementById('pdf-page-num-display');
+  if (pageDisplay) {
+    pageDisplay.textContent = `Page ${pIdx + 1} of ${model.page_count || 1}`;
+  }
+  const zoomLabel = document.getElementById('pdf-zoom-level-label');
+  if (zoomLabel && fabricStudio) {
+    zoomLabel.textContent = `${Math.round(fabricStudio.zoom * 100)}%`;
+  }
+  if (evt?.type === 'page' || evt?.type === 'loaded' || evt?.type === 'undo' || evt?.type === 'redo') {
+    renderReconstructionSummary(model, pIdx);
+  }
+}
+
+function renderReconstructionSummary(model, pageIndex = 0) {
+  const badge = document.getElementById('recon-engine-badge');
+  const box = document.getElementById('recon-page-metrics');
+  if (!model || !box) return;
+
+  if (badge) {
+    badge.textContent = `${model.engine_used}${model.ocr_engine_used ? ' + ' + model.ocr_engine_used : ''}`;
+  }
+
+  const page = model.pages?.[pageIndex];
+  if (!page) return;
+  const cls = page.classification || {};
+  const subsCount = Object.keys(model.font_substitutions || {}).length;
+  const assetCount = Object.keys(model.assets || {}).length;
+  const maskedCount = (page.images || []).filter(im => im.has_soft_mask || im.has_alpha).length;
+
+  box.innerHTML = `
+    <div class="recon-metric-row"><span>Page ${pageIndex + 1} Kind</span><strong>${escapeHtmlApp(cls.kind || 'unknown')}</strong></div>
+    <div class="recon-metric-row"><span>Strategy</span><strong>${escapeHtmlApp(cls.strategy || 'native_only')}</strong></div>
+    <div class="recon-metric-row"><span>Dimensions</span><strong>${Math.round(page.width_pt)} &times; ${Math.round(page.height_pt)} pt (rot ${page.rotation || 0}&deg;)</strong></div>
+    <div class="recon-metric-row"><span>Objects</span><strong>${(page.texts || []).length} txt, ${(page.images || []).length} img, ${(page.icons || []).length} ico, ${(page.vectors || []).length} vec, ${(page.tables || []).length} tbl</strong></div>
+    <div class="recon-metric-row"><span>Assets / Masked</span><strong>${assetCount} unique (${maskedCount} masked)</strong></div>
+    <div class="recon-metric-row"><span>Relations / Cols</span><strong>${(page.relationships || []).length} links &bull; ${(page.columns || []).length} col(s)</strong></div>
+    <div class="recon-metric-row"><span>OCR / Fallback</span><strong>${cls.ocr_regions_count || 0} OCR &bull; ${cls.fallback_visual_regions_count || 0} fallback</strong></div>
+    <div class="recon-metric-row"><span>Font Substitutions</span><strong>${subsCount}</strong></div>
+  `;
+}
+
+function renderSelectedObjectInspector(selection) {
+  const badge = document.getElementById('recon-sel-origin-badge');
+  const box = document.getElementById('recon-selection-details');
+  if (!box) return;
+
+  if (!selection) {
+    if (badge) {
+      badge.textContent = 'None';
+      badge.className = 'recon-badge-pill';
+    }
+    box.innerHTML = '<div class="recon-empty-note">Click any text, image, table, or shape on the canvas to inspect or edit it.</div>';
+    return;
+  }
+
+  if (selection.multi) {
+    if (badge) badge.textContent = `${selection.ids.length} Selected`;
+    box.innerHTML = `<div class="recon-empty-note">Multiple objects selected (${selection.ids.length}). Drag to move together or click Group.</div>`;
+    return;
+  }
+
+  const { collection, obj } = selection;
+  const prov = obj.provenance || {};
+  const lowConf = Boolean(prov.low_confidence);
+  if (badge) {
+    const confPct = typeof prov.confidence === 'number' ? ` (${Math.round(prov.confidence * 100)}%)` : '';
+    badge.textContent = `${prov.origin || 'native'}${confPct}`;
+    badge.className = `recon-badge-pill${lowConf ? ' recon-badge-warn' : ''}`;
+  }
+
+  // Sync quick style inputs when selecting text or objects
+  const rawOpacity = obj.style?.opacity ?? obj.opacity ?? 1;
+  const opVal = Math.round((typeof rawOpacity === 'number' ? rawOpacity : 1) * 100);
+  const opRange = document.getElementById('recon-opacity-range');
+  const opNum = document.getElementById('recon-opacity-num');
+  if (opRange) opRange.value = opVal;
+  if (opNum) opNum.value = opVal;
+
+  if (collection === 'texts' && obj.style) {
+    const fSel = document.getElementById('recon-style-font');
+    const sIn = document.getElementById('recon-style-size');
+    const cIn = document.getElementById('recon-style-color');
+    const lsRange = document.getElementById('recon-letter-spacing-range');
+    const lsNum = document.getElementById('recon-letter-spacing-num');
+    const lhRange = document.getElementById('recon-line-spacing-range');
+    const lhNum = document.getElementById('recon-line-spacing-num');
+    const charSpacing = obj.style.char_spacing ?? 0;
+    const lineHeight = obj.style.line_height ?? 1.15;
+    if (fSel) fSel.value = obj.style.font_family || 'Helvetica';
+    if (sIn) sIn.value = obj.style.font_size || 10;
+    if (cIn && /^#[0-9a-f]{6}$/i.test(obj.style.color || '')) cIn.value = obj.style.color;
+    if (lsRange) lsRange.value = charSpacing;
+    if (lsNum) lsNum.value = charSpacing;
+    if (lhRange) lhRange.value = lineHeight;
+    if (lhNum) lhNum.value = lineHeight;
+
+    document.getElementById('btn-recon-bold')?.classList.toggle('is-active', obj.style.font_weight === 'bold');
+    document.getElementById('btn-recon-italic')?.classList.toggle('is-active', obj.style.font_style === 'italic');
+    document.getElementById('btn-recon-underline')?.classList.toggle('is-active', !!obj.style.underline);
+    document.getElementById('btn-recon-strike')?.classList.toggle('is-active', !!obj.style.linethrough);
+    const align = obj.style.align || 'left';
+    ['left', 'center', 'right'].forEach((dir) => {
+      document.getElementById(`btn-recon-align-${dir}`)?.classList.toggle('is-active', align === dir);
+      document.getElementById(`recon-style-align-${dir}`)?.classList.toggle('is-active', align === dir);
+    });
+  }
+
+  const linkUri = obj.style?.link_uri || (Array.isArray(obj.runs) ? (obj.runs.find((r) => r.style?.link_uri)?.style?.link_uri || '') : '');
+  const metaRows = [
+    linkUri ? `<div class="recon-metric-row"><span>Link</span><strong title="${escapeHtmlApp(linkUri)}" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlApp(linkUri)}</strong></div>` : '',
+    obj.locked ? `<div class="recon-metric-row"><span>Lock</span><strong>Locked</strong></div>` : '',
+    obj.comment ? `<div class="recon-metric-row"><span>Comment</span><strong title="${escapeHtmlApp(obj.comment)}">${escapeHtmlApp(obj.comment)}</strong></div>` : '',
+    obj.alt_text ? `<div class="recon-metric-row"><span>Alt Text</span><strong title="${escapeHtmlApp(obj.alt_text)}">${escapeHtmlApp(obj.alt_text)}</strong></div>` : '',
+  ].filter(Boolean).join('');
+
+  box.innerHTML = `
+    <div class="recon-metric-row"><span>Object ID</span><strong>${escapeHtmlApp(obj.id)}</strong></div>
+    <div class="recon-metric-row"><span>Kind / Role</span><strong>${escapeHtmlApp(collection)} / ${escapeHtmlApp(obj.semantic_role || obj.source_type || obj.role || obj.shape_type || 'item')}</strong></div>
+    <div class="recon-metric-row"><span>Recovery</span><strong>${escapeHtmlApp(prov.recovery_method || prov.source_engine || 'native')}</strong></div>
+    <div class="recon-metric-row"><span>Position (pt)</span><strong>x:${Math.round(obj.bbox.x)}, y:${Math.round(obj.bbox.y)}</strong></div>
+    <div class="recon-metric-row"><span>Size (pt)</span><strong>${Math.round(obj.bbox.width)} &times; ${Math.round(obj.bbox.height)}</strong></div>
+    ${obj.has_soft_mask || obj.has_alpha ? '<div class="recon-metric-row"><span>Transparency</span><strong>Alpha / Soft Mask</strong></div>' : ''}
+    ${obj.asset_id ? `<div class="recon-metric-row"><span>Asset Ref</span><strong>${escapeHtmlApp(obj.asset_id)}</strong></div>` : ''}
+    ${obj.paired_text_id ? `<div class="recon-metric-row"><span>Paired Text</span><strong>${escapeHtmlApp(obj.paired_text_id)}</strong></div>` : ''}
+    ${obj.style?.original_font_name ? `<div class="recon-metric-row"><span>PDF Font</span><strong>${escapeHtmlApp(obj.style.original_font_name)}</strong></div>` : ''}
+    ${metaRows}
+    ${prov.is_fallback_reconstructed ? `<div class="recon-empty-note" style="color:#0369a1;">Fallback reconstructed at ${prov.resolution_dpi || 240} DPI from original page.</div>` : ''}
+    ${lowConf ? '<div class="recon-empty-note" style="color:#b45309;font-weight:600;">Low OCR confidence region — please verify text accuracy.</div>' : ''}
+  `;
+}
+
+function renderValidationResults(report) {
+  const box = document.getElementById('recon-validation-results');
+  if (!box || !report) return;
+  const visPct = `${((report.overall_visual_similarity || 0) * 100).toFixed(1)}%`;
+  const txtPct = `${((report.overall_text_integrity || 0) * 100).toFixed(1)}%`;
+  const statusTxt = report.overall_passed ? 'PASSED' : 'NEEDS REVIEW';
+  const dupCount = Number(report.total_duplicate_fields || 0);
+  const noDupOk = report.overall_no_duplication_verified !== false && dupCount === 0;
+  const dupLabel = noDupOk ? 'Verified (0 duplicates)' : `Failed (${dupCount} duplicate(s))`;
+  const notes = (report.pages || []).flatMap(p => p.notes || []);
+
+  box.innerHTML = `
+    <div class="recon-metric-row"><span>Validation Status</span><strong style="color:${report.overall_passed ? '#059669' : '#d97706'}">${statusTxt}</strong></div>
+    <div class="recon-metric-row"><span>No-Duplication Check</span><strong style="color:${noDupOk ? '#059669' : '#dc2626'}">${dupLabel}</strong></div>
+    <div class="recon-metric-row"><span>Visual Similarity</span><strong>${visPct}</strong></div>
+    <div class="recon-metric-row"><span>Text Integrity</span><strong>${txtPct}</strong></div>
+    <div class="recon-metric-row"><span>Page Count Match</span><strong>${report.page_count_match ? 'Yes' : 'No'}</strong></div>
+    ${notes.length ? `<div class="recon-empty-note" style="color:#b45309;">${notes.map(escapeHtmlApp).join('<br>')}</div>` : ''}
+  `;
+}
+
+async function runReconstructionValidation() {
+  const model = docStore?.getModel();
+  if (!model || !reconstructionClient) return null;
+  const box = document.getElementById('recon-validation-results');
+  if (box) box.innerHTML = '<div class="recon-empty-note">Running structural &amp; OpenCV visual validation...</div>';
+  try {
+    const report = await reconstructionClient.validateDocument(model);
+    if (report) {
+      renderValidationResults(report);
+      return report;
+    }
+    if (box) box.innerHTML = '<div class="recon-empty-note">Validation requires the local Python PDF backend (start with node server.cjs).</div>';
+  } catch (err) {
+    if (box) box.innerHTML = `<div class="recon-empty-note" style="color:#dc2626;">Validation failed: ${escapeHtmlApp(err.message)}</div>`;
+  }
+  return null;
+}
+
+async function exportReconstructionPdf() {
+  const model = docStore?.getModel();
+  if (!model || !reconstructionClient) return;
+
+  try {
+    const res = await reconstructionClient.exportReconstructedPdf(model);
+    if (res.ok && res.blob) {
+      const url = URL.createObjectURL(res.blob);
+      const a = document.createElement('a');
+      const base = (model.filename || 'Reconstructed_Resume.pdf').replace(/\.pdf$/i, '');
+      a.href = url;
+      a.download = `${base}_Edited.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      if (res.validationSummary) {
+        renderValidationResults({
+          overall_passed: res.validationSummary.passed,
+          overall_visual_similarity: res.validationSummary.visualSimilarity,
+          overall_text_integrity: res.validationSummary.textIntegrity,
+          page_count_match: true,
+          pages: []
+        });
+      }
+      return;
+    }
+
+    // Offline client fallback: vector-free warning, export Fabric canvas page via jsPDF if available
+    const JsPdfClass = window.jsPDF || (window.jspdf && window.jspdf.jsPDF);
+    if (JsPdfClass && fabricStudio?.fabricCanvas) {
+      const page = fabricStudio.getCurrentPage();
+      const pdf = new JsPdfClass({
+        orientation: page.width_pt > page.height_pt ? 'l' : 'p',
+        unit: 'pt',
+        format: [page.width_pt, page.height_pt]
+      });
+      const dataUrl = fabricStudio.fabricCanvas.toDataURL({ format: 'png', multiplier: 2 });
+      pdf.addImage(dataUrl, 'PNG', 0, 0, page.width_pt, page.height_pt);
+      pdf.save((model.filename || 'Reconstructed_Resume.pdf').replace(/\.pdf$/i, '_Fallback.pdf'));
+      return;
+    }
+    alert('Please start the local server (`node server.cjs`) for native-first selective PDF export.');
+  } catch (err) {
+    console.error('Export error:', err);
+    alert('PDF export failed: ' + err.message);
   }
 }
 
@@ -1832,6 +2427,9 @@ function clearCandidateResume() {
   clearDynamicProfile();
   state.customProfile = null;
   state.customPdfLoaded = false;
+  state.uploadedFile = null;
+  if (docStore) docStore.setModel(null);
+  setStudioMode('ats');
 
   const landingPill = document.getElementById('landing-profile-pill');
   if (landingPill) landingPill.style.display = 'none';
