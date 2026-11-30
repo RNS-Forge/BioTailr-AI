@@ -4,8 +4,10 @@
  * interactive refinements, and PDF export.
  */
 
+import './vendor-globals.js';
 import { RESUME_ARCHETYPES, generateResumeHtml } from './templates.js';
 import { tailorResumeWithAi, getStoredApiKeys, saveApiKeys, matchArchetype, fetchEnvKeys } from './ai-service.js';
+import { getLocalAiStatus, initLocalAiModel } from './local-ai-engine.js';
 import { evaluateAtsScore, optimizeProfileFor100Ats } from './ats-engine.js';
 import { downloadResumeAsPdf, printResumeNative, downloadResumeAsHtml, buildStandaloneResumeHtml } from './pdf-export.js';
 import { PdfCanvasEditor } from './pdf-canvas-editor.js';
@@ -1806,11 +1808,24 @@ async function handleUploadedPdfFile(file, context = 'landing') {
 
   try {
     state.uploadedFile = file;
-    setProgress('Inspecting & reconstructing original PDF structure...', 25);
+    setProgress('Inspecting & reconstructing original PDF structure in browser...', 25);
 
-    const reconResult = await reconstructionClient.reconstructPdf(file, (msg, pct) => {
-      setProgress(msg, Math.max(20, pct));
-    });
+    let reconResult;
+    try {
+      reconResult = await reconstructionClient.reconstructPdf(file, (msg, pct) => {
+        setProgress(msg, Math.max(20, pct));
+      });
+    } catch (firstErr) {
+      if (firstErr?.code === 'PASSWORD_REQUIRED') {
+        const pw = window.prompt(`"${file.name}" is password-protected. Enter PDF password to unlock:`);
+        if (pw == null) throw firstErr;
+        reconResult = await reconstructionClient.reconstructPdf(file, (msg, pct) => {
+          setProgress(msg, Math.max(20, pct));
+        }, { password: pw });
+      } else {
+        throw firstErr;
+      }
+    }
 
     state.customPdfLoaded = true;
     setStudioMode('reconstruction');
@@ -1818,6 +1833,7 @@ async function handleUploadedPdfFile(file, context = 'landing') {
     if (fabricStudio) {
       await fabricStudio.loadReconstruction(reconResult);
     }
+    refreshLocalStoragePanel();
 
     // Update UI pills cleanly with actual filename & page metadata
     const page0 = reconResult.model?.pages?.[0];
@@ -2163,6 +2179,185 @@ function bindReconstructionEvents() {
       fabricStudio?.deleteSelected();
     }
   });
+
+  // ─── Browser PDF Page Tools, Search, Merge, Compress & Local Storage ───────
+  const ocrLangSel = document.getElementById('recon-ocr-lang');
+  if (ocrLangSel) {
+    const savedLang = typeof localStorage !== 'undefined' ? localStorage.getItem('biotailr_ocr_lang') : null;
+    if (savedLang) ocrLangSel.value = savedLang;
+    ocrLangSel.addEventListener('change', (e) => {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('biotailr_ocr_lang', e.target.value);
+    });
+  }
+
+  const runSearch = async () => {
+    const q = document.getElementById('recon-search-input')?.value?.trim() || '';
+    const out = document.getElementById('recon-search-results');
+    if (!out) return;
+    if (!q || !reconstructionClient?.originalPdfBytes) {
+      out.style.display = 'none';
+      return;
+    }
+    const hits = await reconstructionClient.searchPdf(q);
+    out.style.display = 'block';
+    if (!hits.length) {
+      out.textContent = `No matches for "${q}".`;
+      return;
+    }
+    out.innerHTML = `${hits.length} match(es): ` + hits.slice(0, 5).map((h) => `<button type="button" class="recon-mini-btn" data-jump-page="${h.pageIndex}">P${h.pageIndex + 1}</button>`).join(' ');
+    out.querySelectorAll('[data-jump-page]').forEach((b) => {
+      b.addEventListener('click', () => fabricStudio?.goToPage(Number(b.dataset.jumpPage)));
+    });
+  };
+  document.getElementById('btn-recon-search')?.addEventListener('click', runSearch);
+  document.getElementById('recon-search-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runSearch();
+  });
+
+  const reloadMutatedResult = async (res) => {
+    if (!res || !fabricStudio) return;
+    await fabricStudio.loadReconstruction(res);
+    renderReconstructionSummary(res.model, fabricStudio.currentPageIndex || 0);
+    refreshLocalStoragePanel();
+  };
+
+  document.getElementById('btn-page-rotate')?.addEventListener('click', async () => {
+    try {
+      const idx = fabricStudio?.currentPageIndex || 0;
+      const res = await reconstructionClient.mutatePagesAndReconstruct('rotatePage', { pageIndex: idx, deltaDeg: 90 });
+      await reloadMutatedResult(res);
+    } catch (err) { alert('Rotate failed: ' + err.message); }
+  });
+  document.getElementById('btn-page-duplicate')?.addEventListener('click', async () => {
+    try {
+      const idx = fabricStudio?.currentPageIndex || 0;
+      const res = await reconstructionClient.mutatePagesAndReconstruct('duplicatePage', { pageIndex: idx });
+      await reloadMutatedResult(res);
+    } catch (err) { alert('Duplicate page failed: ' + err.message); }
+  });
+  document.getElementById('btn-page-delete')?.addEventListener('click', async () => {
+    try {
+      const idx = fabricStudio?.currentPageIndex || 0;
+      const res = await reconstructionClient.mutatePagesAndReconstruct('deletePage', { pageIndex: idx });
+      await reloadMutatedResult(res);
+    } catch (err) { alert(err.message); }
+  });
+  document.getElementById('btn-page-split')?.addEventListener('click', async () => {
+    const model = docStore?.getModel();
+    if (!model) return;
+    const idx = fabricStudio?.currentPageIndex || 0;
+    const res = await reconstructionClient.exportReconstructedPdf(model, { includeValidation: false, pageIndices: [idx] });
+    if (res?.blob) triggerBlobDownload(res.blob, `${(model.filename || 'Document').replace(/\.pdf$/i, '')}_Page_${idx + 1}.pdf`);
+  });
+  document.getElementById('btn-page-to-png')?.addEventListener('click', async () => {
+    const idx = fabricStudio?.currentPageIndex || 0;
+    const blob = await reconstructionClient.exportPageAsPng(idx, 200);
+    const name = (docStore?.getModel()?.filename || 'Document').replace(/\.pdf$/i, '');
+    if (blob) triggerBlobDownload(blob, `${name}_Page_${idx + 1}.png`);
+  });
+  document.getElementById('btn-pdf-compress')?.addEventListener('click', async () => {
+    try {
+      const compressed = await reconstructionClient.compressCurrentPdf();
+      if (!compressed) return;
+      const blob = new Blob([compressed], { type: 'application/pdf' });
+      const name = (docStore?.getModel()?.filename || 'Document').replace(/\.pdf$/i, '');
+      triggerBlobDownload(blob, `${name}_Compressed.pdf`);
+    } catch (err) { alert('Compression failed: ' + err.message); }
+  });
+
+  const mergeInput = document.getElementById('input-merge-pdfs');
+  document.getElementById('btn-pdf-merge')?.addEventListener('click', () => mergeInput?.click());
+  mergeInput?.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length) return;
+    try {
+      const res = await reconstructionClient.mergeAdditionalFiles(files);
+      await reloadMutatedResult(res);
+    } catch (err) { alert('Merge failed: ' + err.message); }
+  });
+
+  const imgPdfInput = document.getElementById('input-images-to-pdf');
+  document.getElementById('btn-images-to-pdf')?.addEventListener('click', () => imgPdfInput?.click());
+  imgPdfInput?.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length) return;
+    try {
+      const res = await reconstructionClient.imagesToPdfAndLoad(files);
+      state.customPdfLoaded = true;
+      setStudioMode('reconstruction');
+      await reloadMutatedResult(res);
+      showView('studio');
+    } catch (err) { alert('Images to PDF failed: ' + err.message); }
+  });
+
+  document.getElementById('btn-clear-local-data')?.addEventListener('click', async () => {
+    if (!window.confirm('Clear all locally saved PDFs, cached AI models, and preferences from this browser?')) return;
+    await reconstructionClient?.clearAllLocalData();
+    await refreshLocalStoragePanel();
+  });
+
+  refreshLocalStoragePanel();
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+let _autoSaveTimer = null;
+function scheduleLocalProjectSave(model) {
+  clearTimeout(_autoSaveTimer);
+  _autoSaveTimer = setTimeout(() => {
+    reconstructionClient?.saveCurrentModel(model).then(() => refreshLocalStoragePanel()).catch(() => {});
+  }, 1200);
+}
+
+async function refreshLocalStoragePanel() {
+  const usageEl = document.getElementById('recon-storage-usage');
+  const listEl = document.getElementById('recon-recent-projects');
+  if (!reconstructionClient || (!usageEl && !listEl)) return;
+  try {
+    const stats = await reconstructionClient.getStorageStats();
+    const mbUsed = (stats.usedBytes / (1024 * 1024)).toFixed(2);
+    if (usageEl) {
+      usageEl.textContent = `${stats.projectCount} saved PDF(s) · ${mbUsed} MB local IndexedDB · 100% offline-private`;
+    }
+    if (listEl) {
+      const rows = await reconstructionClient.listSavedProjects();
+      listEl.innerHTML = rows.slice(0, 5).map((r) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:0.72rem;background:#f8fafc;padding:3px 6px;border-radius:5px;border:1px solid #e2e8f0;">
+          <button type="button" data-open-saved="${escapeHtmlApp(r.docId)}" style="flex:1;text-align:left;background:none;border:none;cursor:pointer;color:#1e1b78;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="Restore ${escapeHtmlApp(r.filename)}">${escapeHtmlApp(r.filename)} (${r.pageCount}p)</button>
+          <button type="button" data-del-saved="${escapeHtmlApp(r.docId)}" style="background:none;border:none;cursor:pointer;color:#94a3b8;font-size:0.8rem;" title="Delete">&times;</button>
+        </div>
+      `).join('');
+      listEl.querySelectorAll('[data-open-saved]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const rec = await reconstructionClient.loadSavedProject(btn.dataset.openSaved);
+          if (!rec || !fabricStudio) return;
+          reconstructionClient.originalPdfBytes = rec.originalBytes ? new Uint8Array(rec.originalBytes) : null;
+          reconstructionClient.lastFilename = rec.filename;
+          state.customPdfLoaded = true;
+          setStudioMode('reconstruction');
+          await fabricStudio.loadReconstruction({ model: rec.documentModel, originalBytes: reconstructionClient.originalPdfBytes, mode: 'browser_wasm' });
+          renderReconstructionSummary(rec.documentModel, 0);
+        });
+      });
+      listEl.querySelectorAll('[data-del-saved]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await reconstructionClient.deleteSavedProject(btn.dataset.delSaved);
+          await refreshLocalStoragePanel();
+        });
+      });
+    }
+  } catch (e) {}
 }
 
 function handleReconstructionStateChange(evt) {
@@ -2179,6 +2374,9 @@ function handleReconstructionStateChange(evt) {
   }
   if (evt?.type === 'page' || evt?.type === 'loaded' || evt?.type === 'undo' || evt?.type === 'redo') {
     renderReconstructionSummary(model, pIdx);
+  }
+  if (evt?.type === 'edited' || evt?.type === 'undo' || evt?.type === 'redo') {
+    scheduleLocalProjectSave(model);
   }
 }
 
@@ -2325,14 +2523,14 @@ async function runReconstructionValidation() {
   const model = docStore?.getModel();
   if (!model || !reconstructionClient) return null;
   const box = document.getElementById('recon-validation-results');
-  if (box) box.innerHTML = '<div class="recon-empty-note">Running structural &amp; OpenCV visual validation...</div>';
+  if (box) box.innerHTML = '<div class="recon-empty-note">Running browser MuPDF structural, no-duplication &amp; SSIM visual validation...</div>';
   try {
     const report = await reconstructionClient.validateDocument(model);
     if (report) {
       renderValidationResults(report);
       return report;
     }
-    if (box) box.innerHTML = '<div class="recon-empty-note">Validation requires the local Python PDF backend (start with node server.cjs).</div>';
+    if (box) box.innerHTML = '<div class="recon-empty-note">Upload a PDF first to validate reconstructed output.</div>';
   } catch (err) {
     if (box) box.innerHTML = `<div class="recon-empty-note" style="color:#dc2626;">Validation failed: ${escapeHtmlApp(err.message)}</div>`;
   }
@@ -2345,44 +2543,28 @@ async function exportReconstructionPdf() {
 
   try {
     const res = await reconstructionClient.exportReconstructedPdf(model);
-    if (res.ok && res.blob) {
-      const url = URL.createObjectURL(res.blob);
-      const a = document.createElement('a');
+    if (res?.ok && res.blob) {
       const base = (model.filename || 'Reconstructed_Resume.pdf').replace(/\.pdf$/i, '');
-      a.href = url;
-      a.download = `${base}_Edited.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(res.blob, `${base}_Edited.pdf`);
 
       if (res.validationSummary) {
-        renderValidationResults({
-          overall_passed: res.validationSummary.passed,
-          overall_visual_similarity: res.validationSummary.visualSimilarity,
-          overall_text_integrity: res.validationSummary.textIntegrity,
-          page_count_match: true,
-          pages: []
-        });
+        if (res.validationSummary.report) {
+          renderValidationResults(res.validationSummary.report);
+        } else {
+          renderValidationResults({
+            overall_passed: res.validationSummary.passed,
+            overall_no_duplication_verified: res.validationSummary.noDuplicationVerified,
+            total_duplicate_fields: res.validationSummary.duplicateFields,
+            overall_visual_similarity: res.validationSummary.visualSimilarity,
+            overall_text_integrity: res.validationSummary.textIntegrity,
+            page_count_match: true,
+            pages: [],
+          });
+        }
       }
       return;
     }
-
-    // Offline client fallback: vector-free warning, export Fabric canvas page via jsPDF if available
-    const JsPdfClass = window.jsPDF || (window.jspdf && window.jspdf.jsPDF);
-    if (JsPdfClass && fabricStudio?.fabricCanvas) {
-      const page = fabricStudio.getCurrentPage();
-      const pdf = new JsPdfClass({
-        orientation: page.width_pt > page.height_pt ? 'l' : 'p',
-        unit: 'pt',
-        format: [page.width_pt, page.height_pt]
-      });
-      const dataUrl = fabricStudio.fabricCanvas.toDataURL({ format: 'png', multiplier: 2 });
-      pdf.addImage(dataUrl, 'PNG', 0, 0, page.width_pt, page.height_pt);
-      pdf.save((model.filename || 'Reconstructed_Resume.pdf').replace(/\.pdf$/i, '_Fallback.pdf'));
-      return;
-    }
-    alert('Please start the local server (`node server.cjs`) for native-first selective PDF export.');
+    alert('Please upload a PDF first to export.');
   } catch (err) {
     console.error('Export error:', err);
     alert('PDF export failed: ' + err.message);
@@ -2605,6 +2787,26 @@ function bindSettingsModalEvents() {
       }
     });
   }
+
+  // Local On-Demand Browser AI loader (Transformers.js)
+  const btnLoadLocalAi = document.getElementById('btn-load-local-ai');
+  const localAiStatus = document.getElementById('local-ai-status-text');
+  if (localAiStatus) {
+    const st = getLocalAiStatus();
+    localAiStatus.textContent = `${st.statusText} (Device: ${st.capabilities.recommendedDevice.toUpperCase()})`;
+  }
+  btnLoadLocalAi?.addEventListener('click', async () => {
+    btnLoadLocalAi.disabled = true;
+    try {
+      await initLocalAiModel((st) => {
+        if (localAiStatus) localAiStatus.textContent = st.statusText;
+      });
+      btnLoadLocalAi.textContent = 'Model Ready';
+    } catch (err) {
+      btnLoadLocalAi.disabled = false;
+      if (localAiStatus) localAiStatus.textContent = `Fallback active (${err.message || err})`;
+    }
+  });
 }
 
 function showProcessingOverlay(show, roleName = '') {

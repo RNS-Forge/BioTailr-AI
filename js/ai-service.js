@@ -8,29 +8,16 @@
 
 import { RESUME_ARCHETYPES } from './templates.js';
 
-// Keys are loaded securely from .env via /api/keys or localStorage
-let cachedEnvKeys = null;
-
+// Keys are stored strictly client-side in browser localStorage (never bundled or fetched from .env)
 export async function fetchEnvKeys() {
-  if (cachedEnvKeys) return cachedEnvKeys;
-  try {
-    const res = await fetch('/api/keys');
-    if (res.ok) {
-      cachedEnvKeys = await res.json();
-      return cachedEnvKeys;
-    }
-  } catch (e) {
-    // Offline or static server fallback
-  }
-  return { geminiKey: '', groqKey: '' };
+  return getStoredApiKeys();
 }
 
 export function getStoredApiKeys() {
-  const envKeys = cachedEnvKeys || {};
   const hasStorage = typeof localStorage !== 'undefined';
   return {
-    geminiKey: (hasStorage ? localStorage.getItem('biotailr_gemini_key') : '') || envKeys.geminiKey || '',
-    groqKey: (hasStorage ? localStorage.getItem('biotailr_groq_key') : '') || envKeys.groqKey || ''
+    geminiKey: (hasStorage ? localStorage.getItem('biotailr_gemini_key') : '') || '',
+    groqKey: (hasStorage ? localStorage.getItem('biotailr_groq_key') : '') || ''
   };
 }
 

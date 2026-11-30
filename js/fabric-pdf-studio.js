@@ -15,6 +15,7 @@
  */
 
 import { DocumentModelStore } from './document-model.js';
+import { runLocalMagicTransform } from './local-ai-engine.js';
 
 const MAX_CANVAS_PIXELS = 16_000_000;
 const MAX_CANVAS_EDGE = 4096;
@@ -1809,8 +1810,18 @@ export class FabricPdfStudio {
     };
 
     modal.querySelectorAll('[data-mw-mode]').forEach(ch => {
-      ch.addEventListener('click', () => {
-        if (ta) ta.value = transformLocal(ta.value, ch.dataset.mwMode);
+      ch.addEventListener('click', async () => {
+        if (!ta) return;
+        const m = ch.dataset.mwMode;
+        const mapped = m === 'action' ? 'metrics' : m === 'concise' ? 'shorten' : 'improve';
+        ch.disabled = true;
+        try {
+          ta.value = await runLocalMagicTransform(ta.value, mapped);
+        } catch (_e) {
+          ta.value = transformLocal(ta.value, m);
+        } finally {
+          ch.disabled = false;
+        }
       });
     });
 

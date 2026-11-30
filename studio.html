@@ -18,22 +18,8 @@
   <link rel="stylesheet" href="css/studio.css?v=3">
   <link rel="stylesheet" href="css/resume-templates.css">
 
-  <!-- HTML2PDF CDN for accurate client-side PDF export fallback -->
+  <!-- HTML2PDF CDN for ATS Template HTML export -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-
-  <!-- PDF.js for Pure Client-Side PDF Parsing & Retina Canvas Rendering -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <script>
-    if (typeof window.pdfjsLib !== 'undefined') {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    }
-  </script>
-
-  <!-- PDF-Lib CDN for In-Browser Direct Binary PDF Compilation -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-
-  <!-- Fabric.js v6 (MIT) for Object-Level Interactive PDF Canvas Editing -->
-  <script src="https://cdn.jsdelivr.net/npm/fabric@6.6.1/dist/index.min.js"></script>
 </head>
 <body class="studio-page-standalone">
   <!-- Ambient Background Canvas -->
@@ -162,8 +148,46 @@
               <button type="button" class="btn btn-outline btn-xs" id="btn-run-recon-validate">Validate Now</button>
             </div>
             <div id="recon-validation-results" class="recon-metrics-grid">
-              <div class="recon-empty-note">Click Validate Now or Download PDF to verify text integrity, dimensions, and OpenCV visual similarity.</div>
+              <div class="recon-empty-note">Click Validate Now or Download PDF to verify text integrity, dimensions, no-duplication, and visual similarity locally in-browser.</div>
             </div>
+          </div>
+
+          <div class="recon-inspector-card" id="recon-page-tools-card">
+            <div class="recon-card-head">
+              <h4>PDF Pages &amp; Tools</h4>
+              <select id="recon-ocr-lang" title="OCR Language" style="font-size:0.7rem;padding:2px 4px;border:1px solid #cbd5e1;border-radius:4px;">
+                <option value="eng">OCR: English</option>
+                <option value="eng+fra">OCR: EN + FR</option>
+                <option value="eng+deu">OCR: EN + DE</option>
+                <option value="eng+spa">OCR: EN + ES</option>
+              </select>
+            </div>
+            <div style="display:flex;gap:4px;margin-bottom:8px;">
+              <input type="text" id="recon-search-input" placeholder="Search text in PDF..." style="flex:1;min-width:0;font-size:0.74rem;padding:4px 6px;border:1px solid #cbd5e1;border-radius:5px;">
+              <button type="button" class="btn btn-outline btn-xs" id="btn-recon-search">Find</button>
+            </div>
+            <div id="recon-search-results" class="recon-empty-note" style="display:none;margin-bottom:8px;"></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+              <button type="button" class="btn btn-outline btn-xs" id="btn-page-rotate">Rotate Page 90&deg;</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-page-duplicate">Duplicate Page</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-page-delete">Delete Page</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-page-split">Split Page PDF</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-page-to-png">Export Page PNG</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-pdf-compress">Compress PDF</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-pdf-merge">Merge PDFs</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-images-to-pdf">Images &rarr; PDF</button>
+            </div>
+            <input type="file" id="input-merge-pdfs" accept=".pdf,application/pdf" multiple style="display:none;">
+            <input type="file" id="input-images-to-pdf" accept="image/*" multiple style="display:none;">
+          </div>
+
+          <div class="recon-inspector-card" id="recon-local-storage-card">
+            <div class="recon-card-head">
+              <h4>Local Browser Storage</h4>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-clear-local-data" title="Clear Saved Local Projects &amp; Cache">Clear</button>
+            </div>
+            <div id="recon-storage-usage" class="recon-empty-note">Files stay 100% private in your browser (IndexedDB).</div>
+            <div id="recon-recent-projects" style="display:flex;flex-direction:column;gap:4px;margin-top:6px;"></div>
           </div>
 
           <div class="recon-ats-bridge-box">
@@ -612,6 +636,16 @@
       <div style="margin-bottom: 1.5rem;">
         <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #1e1b78; margin-bottom: 0.35rem;">Groq API Key (Fallback)</label>
         <input type="text" id="input-groq-key" style="width: 100%; border: 1.5px solid #cbd5e1; border-radius: 6px; padding: 0.6rem 0.8rem; font-family: monospace; font-size: 0.85rem;" placeholder="gsk_...">
+      </div>
+
+      <div style="margin-bottom: 1.1rem; padding: 0.75rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div>
+            <strong style="font-size:0.82rem;color:#1e1b78;">Local Browser AI (Transformers.js)</strong>
+            <div id="local-ai-status-text" style="font-size:0.74rem;color:#64748b;margin-top:2px;">Optional on-demand local model (~77MB cached in browser).</div>
+          </div>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-load-local-ai">Load Local Model</button>
+        </div>
       </div>
 
       <div id="settings-feedback" style="display: none; margin-bottom: 1.25rem; padding: 0.65rem 0.85rem; border-radius: 6px; font-size: 0.84rem; font-weight: 600; text-align: center;"></div>

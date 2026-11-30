@@ -3,9 +3,15 @@
 .env.local
 .env.*.local
 
-# Node Dependencies
+# Node Dependencies & Production Build Artifacts
 node_modules/
+dist/
 npm-debug.log*
+
+# Python Cache & Artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
 
 # OS & Temp Files
 .DS_Store
@@ -17,3 +23,5 @@ test-*.cjs
 test-*.html
 test_out.png
 ui/
+
+*.traineddata

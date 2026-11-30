@@ -55,7 +55,7 @@ export class PdfCanvasEditor {
     this.onStatusChange('Extracting PDF text taxonomy...', 45);
     const loadingTask = window.pdfjsLib.getDocument({
       data: this.originalBytes.slice(0),
-      cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+      cMapUrl: './cmaps/',
       cMapPacked: true
     });
 
