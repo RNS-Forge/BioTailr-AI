@@ -1024,15 +1024,80 @@ textarea.correction-textarea:focus {
   background: var(--brand-teal-dark);
 }
 
-/* Sidebar Tab Switcher (ATS Rules vs Resume Editor) */
+/* Sidebar Tab Switcher + Collapse/Expand Arrows */
+.sidebar-top-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-bottom: 0.25rem;
+}
+
 .sidebar-tab-bar {
+  flex: 1;
+  min-width: 0;
   display: flex;
   background: #f1f5f9;
   padding: 3px;
   border-radius: var(--radius-sm);
   gap: 3px;
   border: 1px solid #e2e8f0;
-  margin-bottom: 0.25rem;
+  margin-bottom: 0;
+}
+
+.sidebar-toggle-arrow-btn {
+  flex-shrink: 0;
+  width: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #f8fafc;
+  color: var(--brand-navy);
+  border: 1px solid #e2e8f0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sidebar-toggle-arrow-btn:hover {
+  background: #ffffff;
+  border-color: var(--brand-teal);
+  color: var(--brand-teal-hover, #0d9488);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.sidebar-expand-arrow-btn {
+  display: none;
+  position: absolute;
+  left: 12px;
+  top: 14px;
+  z-index: 40;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  color: var(--brand-navy);
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.sidebar-expand-arrow-btn:hover {
+  background: #f8fafc;
+  border-color: var(--brand-teal);
+  color: var(--brand-teal-hover, #0d9488);
+  transform: translateX(1px);
+}
+
+.studio-main-grid.is-sidebar-collapsed .studio-left-sidebar,
+.studio-main-grid.is-sidebar-collapsed .studio-drag-splitter {
+  display: none !important;
+}
+
+.studio-main-grid.is-sidebar-collapsed .sidebar-expand-arrow-btn {
+  display: inline-flex;
 }
 
 .s-tab-btn {
@@ -1425,7 +1490,9 @@ textarea.correction-textarea:focus {
   }
 
   .studio-left-sidebar.mobile-hidden,
-  .studio-right-canvas.mobile-hidden {
+  .studio-right-canvas.mobile-hidden,
+  .sidebar-toggle-arrow-btn,
+  .sidebar-expand-arrow-btn {
     display: none !important;
   }
 }

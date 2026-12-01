@@ -2929,6 +2929,25 @@ function initStudioSplitter() {
       grid.classList.remove('is-dragging');
     }
   });
+
+  // Sidebar collapse (<<) and expand (>>) toggle
+  const collapseBtn = document.getElementById('btn-sidebar-collapse');
+  const expandBtn = document.getElementById('btn-sidebar-expand');
+  const setSidebarCollapsed = (collapsed) => {
+    grid.classList.toggle('is-sidebar-collapsed', Boolean(collapsed));
+    if (collapseBtn) collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    if (expandBtn) expandBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    requestAnimationFrame(() => {
+      if (fabricStudio && fabricStudio.viewMode === 'split_compare') {
+        fabricStudio.render();
+      }
+      if (fabricStudio && typeof fabricStudio._positionFloatingPill === 'function') {
+        fabricStudio._positionFloatingPill();
+      }
+    });
+  };
+  collapseBtn?.addEventListener('click', () => setSidebarCollapsed(true));
+  expandBtn?.addEventListener('click', () => setSidebarCollapsed(false));
 }
 
 /**

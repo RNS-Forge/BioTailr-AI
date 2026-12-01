@@ -104,19 +104,24 @@
       <!-- Left Column: ATS Score & Feedback Chat -->
       <!-- Left Column: ATS Score & Feedback Chat / Direct Resume Content Editor -->
       <aside class="studio-left-sidebar" id="studio-left-sidebar">
-        <!-- Sidebar Navigation Tabs -->
-        <div class="sidebar-tab-bar">
-          <button class="s-tab-btn" id="btn-stab-inspector" type="button" title="Inspect Native PDF Structure, OCR Provenance & Validation" style="display: none;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M14 9h4"/><path d="M14 13h4"/></svg>
-            <span>PDF Inspector</span>
-          </button>
-          <button class="s-tab-btn active" id="btn-stab-rules" type="button" title="View 100% ATS Ruleset & Optimization Status">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>100% ATS Rules</span>
-          </button>
-          <button class="s-tab-btn" id="btn-stab-editor" type="button" title="Edit Summary, Skills, Experience & Education Directly">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-            <span>Edit Content</span>
+        <!-- Sidebar Navigation Tabs + Collapse Arrow -->
+        <div class="sidebar-top-row">
+          <div class="sidebar-tab-bar">
+            <button class="s-tab-btn" id="btn-stab-inspector" type="button" title="Inspect Native PDF Structure, OCR Provenance & Validation" style="display: none;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M14 9h4"/><path d="M14 13h4"/></svg>
+              <span>PDF Inspector</span>
+            </button>
+            <button class="s-tab-btn active" id="btn-stab-rules" type="button" title="View 100% ATS Ruleset & Optimization Status">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              <span>100% ATS Rules</span>
+            </button>
+            <button class="s-tab-btn" id="btn-stab-editor" type="button" title="Edit Summary, Skills, Experience & Education Directly">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              <span>Edit Content</span>
+            </button>
+          </div>
+          <button type="button" class="sidebar-toggle-arrow-btn" id="btn-sidebar-collapse" title="Close Sidebar" aria-label="Close Sidebar" aria-expanded="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
           </button>
         </div>
 
@@ -368,6 +373,11 @@
 
       <!-- Draggable Splitter Divider between Ruleset (Left) & Resume Preview (Right) -->
       <div class="studio-drag-splitter" id="studio-splitter" title="Drag to resize Ruleset & Resume Preview panels"></div>
+
+      <!-- Floating Expand Arrow when Sidebar is Collapsed -->
+      <button type="button" class="sidebar-expand-arrow-btn" id="btn-sidebar-expand" title="Open Sidebar" aria-label="Open Sidebar" aria-expanded="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>
+      </button>
 
       <!-- Right Column: Interactive PDF Canvas Direct Editor -->
       <main class="studio-right-canvas" id="studio-right-canvas">
