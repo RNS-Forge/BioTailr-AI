@@ -268,10 +268,11 @@ input.role-input-field::placeholder {
    --------------------------------------------------------- */
 #screen-studio {
   background: var(--bg-subtle);
-  min-height: 100vh;
+  height: 100vh;
+  max-height: 100vh;
   display: none;
   flex-direction: column;
-  overflow-x: hidden;
+  overflow: hidden;
   max-width: 100vw;
   width: 100%;
   box-sizing: border-box;
@@ -770,8 +771,9 @@ input.role-input-field::placeholder {
 
 .studio-main-grid {
   display: flex;
-  flex: 1;
-  height: calc(100vh - 65px);
+  flex: 1 1 auto;
+  min-height: 0;
+  height: calc(100vh - 60px);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -780,8 +782,10 @@ input.role-input-field::placeholder {
 /* Left Panel: ATS Ruleset & Interactive Feedback */
 .studio-left-sidebar {
   width: 424px;
-  min-width: 348px;
+  min-width: 250px;
   max-width: 680px;
+  height: 100%;
+  min-height: 0;
   flex-shrink: 0;
   background: #ffffff;
   padding: 1.25rem 1rem;
@@ -789,6 +793,7 @@ input.role-input-field::placeholder {
   flex-direction: column;
   gap: 1.25rem;
   overflow-y: auto;
+  overflow-x: hidden;
   box-sizing: border-box;
 }
 
@@ -1030,6 +1035,35 @@ textarea.correction-textarea:focus {
   align-items: stretch;
   gap: 6px;
   margin-bottom: 0.25rem;
+  position: sticky;
+  top: -1.25rem;
+  z-index: 15;
+  background: #ffffff;
+  padding: 0.35rem 0 0.45rem;
+}
+
+.sidebar-tab-select {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  font-family: var(--font-brand);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--brand-navy);
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.studio-left-sidebar.is-compact-tabs .sidebar-tab-bar {
+  display: none !important;
+}
+
+.studio-left-sidebar.is-compact-tabs .sidebar-tab-select {
+  display: block;
 }
 
 .sidebar-tab-bar {
@@ -1332,6 +1366,8 @@ textarea.correction-textarea:focus {
 .studio-right-canvas {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
   background: #f1f5f9;
   padding: 1.5rem 1.5rem 4.5rem;
   overflow-y: auto;
@@ -1467,9 +1503,17 @@ textarea.correction-textarea:focus {
     z-index: 45;
   }
 
+  #screen-studio {
+    height: auto;
+    max-height: none;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+
   .studio-main-grid {
     grid-template-columns: 1fr;
     height: auto;
+    min-height: auto;
     overflow: visible;
   }
 
@@ -2106,6 +2150,154 @@ textarea.correction-textarea:focus {
   opacity: 0.42;
   cursor: not-allowed;
   pointer-events: none;
+}
+
+/* Compact Find & Replace Card */
+.recon-fr-popover {
+  width: 278px !important;
+  padding: 14px !important;
+  border-radius: 14px !important;
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14) !important;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 180 !important;
+}
+
+.recon-fr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.recon-fr-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.recon-fr-count {
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: #64748b;
+  margin-right: 2px;
+}
+
+.recon-fr-nav-btn {
+  width: 22px;
+  height: 22px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 0.9rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.recon-fr-nav-btn:hover:not(:disabled) {
+  background: #eef2ff;
+  color: #1e1b78;
+}
+
+.recon-fr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recon-fr-field label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.recon-fr-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 7px 11px;
+  font-size: 0.82rem;
+  color: #0f172a;
+  background: #ffffff;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.recon-fr-input:focus {
+  border-color: var(--brand-teal);
+  box-shadow: 0 0 0 2px rgba(0, 180, 159, 0.14);
+}
+
+.recon-fr-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: #1e293b;
+  cursor: pointer;
+  user-select: none;
+}
+
+.recon-fr-chk input {
+  width: 15px;
+  height: 15px;
+  accent-color: #1e1b78;
+  cursor: pointer;
+}
+
+.recon-fr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.recon-fr-btn {
+  flex: 1;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 0.79rem;
+  font-weight: 600;
+  background: #ffffff;
+  color: #0f172a;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.recon-fr-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.recon-fr-btn-primary {
+  background: #1e1b78;
+  border-color: #1e1b78;
+  color: #ffffff;
+}
+
+.recon-fr-btn-primary:hover:not(:disabled) {
+  background: #2e2a9e;
+  border-color: #2e2a9e;
+}
+
+.recon-fr-btn:disabled {
+  background: #f8fafc !important;
+  border-color: #e2e8f0 !important;
+  color: #94a3b8 !important;
+  opacity: 1 !important;
 }
 
 #btn-recon-add-block-side {

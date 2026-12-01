@@ -1015,6 +1015,7 @@ function bindEditorEvents() {
   const btnStabInspector = document.getElementById('btn-stab-inspector');
   const btnStabRules = document.getElementById('btn-stab-rules');
   const btnStabEditor = document.getElementById('btn-stab-editor');
+  const selSidebarTab = document.getElementById('sidebar-tab-select');
   const panelInspector = document.getElementById('panel-sidebar-inspector');
   const panelRules = document.getElementById('panel-sidebar-rules');
   const panelEditor = document.getElementById('panel-sidebar-editor');
@@ -1029,6 +1030,9 @@ function bindEditorEvents() {
       if (btn) btn.classList.toggle('active', active);
       if (panel) panel.style.display = active ? 'flex' : 'none';
     });
+    if (selSidebarTab && selSidebarTab.value !== tabName) {
+      selSidebarTab.value = tabName;
+    }
     if (tabName === 'rules' && state.studioMode === 'reconstruction' && docStore?.getModel()) {
       syncReconstructionModelToAts();
     }
@@ -1038,6 +1042,7 @@ function bindEditorEvents() {
   if (btnStabInspector) btnStabInspector.addEventListener('click', () => activateSidebarTab('inspector'));
   if (btnStabRules) btnStabRules.addEventListener('click', () => activateSidebarTab('rules'));
   if (btnStabEditor) btnStabEditor.addEventListener('click', () => activateSidebarTab('editor'));
+  if (selSidebarTab) selSidebarTab.addEventListener('change', (e) => activateSidebarTab(e.target.value));
 
   // Save buttons (Top & Bottom)
   const btnSaveTop = document.getElementById('btn-save-editor-top');
@@ -2015,12 +2020,20 @@ function setStudioMode(mode) {
   if (reconShell) reconShell.style.display = isRecon ? 'flex' : 'none';
   if (atsViewport) atsViewport.style.display = isRecon ? 'none' : 'block';
   if (atsHint) atsHint.style.display = isRecon ? 'none' : 'flex';
-  if (btnInspector) btnInspector.style.display = isRecon || docStore?.getModel() ? 'inline-flex' : 'none';
+  const selTab = document.getElementById('sidebar-tab-select');
+  const optInspector = document.getElementById('opt-stab-inspector');
+  const showInspector = isRecon || Boolean(docStore?.getModel());
+  if (btnInspector) btnInspector.style.display = showInspector ? 'inline-flex' : 'none';
+  if (optInspector) {
+    optInspector.hidden = !showInspector;
+    optInspector.disabled = !showInspector;
+  }
 
   if (isRecon) {
     if (btnInspector) btnInspector.classList.add('active');
     if (btnRules) btnRules.classList.remove('active');
     if (btnEditor) btnEditor.classList.remove('active');
+    if (selTab) selTab.value = 'inspector';
     if (panelInspector) panelInspector.style.display = 'flex';
     if (panelRules) panelRules.style.display = 'none';
     if (panelEditor) panelEditor.style.display = 'none';
@@ -2028,6 +2041,7 @@ function setStudioMode(mode) {
     if (btnInspector) btnInspector.classList.remove('active');
     if (btnRules) btnRules.classList.add('active');
     if (btnEditor) btnEditor.classList.remove('active');
+    if (selTab) selTab.value = 'rules';
     if (panelInspector) panelInspector.style.display = 'none';
     if (panelRules) panelRules.style.display = 'flex';
     if (panelEditor) panelEditor.style.display = 'none';
@@ -2076,7 +2090,7 @@ function bindReconstructionEvents() {
 
   // Selected object style controls
   const closeReconPopovers = (exceptId = null) => {
-    ['recon-spacing-popover', 'recon-transparency-popover', 'recon-position-popover'].forEach((id) => {
+    ['recon-spacing-popover', 'recon-transparency-popover', 'recon-position-popover', 'recon-find-replace-popover'].forEach((id) => {
       if (id === exceptId) return;
       const el = document.getElementById(id);
       if (el) {
@@ -2088,6 +2102,7 @@ function bindReconstructionEvents() {
     if (exceptId !== 'recon-spacing-popover') document.getElementById('btn-recon-spacing')?.classList.remove('is-active');
     if (exceptId !== 'recon-transparency-popover') document.getElementById('btn-recon-transparency')?.classList.remove('is-active');
     if (exceptId !== 'recon-position-popover') document.getElementById('btn-recon-position')?.classList.remove('is-active');
+    if (exceptId !== 'recon-find-replace-popover') document.getElementById('btn-recon-find-replace')?.classList.remove('is-active');
   };
 
   const toggleReconPopover = (btnId, popId) => {
@@ -2098,11 +2113,185 @@ function bindReconstructionEvents() {
     closeReconPopovers(isCurrentlyOpen ? null : popId);
     const nextOpen = !isCurrentlyOpen;
     pop.hidden = !nextOpen;
-    pop.style.display = nextOpen ? 'block' : 'none';
+    pop.style.display = nextOpen ? (popId === 'recon-find-replace-popover' ? 'flex' : 'block') : 'none';
     pop.classList.toggle('is-open', nextOpen);
     pop.classList.toggle('open', nextOpen);
     btn?.classList.toggle('is-active', nextOpen);
   };
+
+  // Find & Replace controller for Reconstructed PDF
+  const frFindInput = document.getElementById('recon-fr-find');
+  const frRepInput = document.getElementById('recon-fr-replace');
+  const frCaseChk = document.getElementById('recon-fr-match-case');
+  const frCountEl = document.getElementById('recon-fr-count');
+  const frPrevBtn = document.getElementById('btn-recon-fr-prev');
+  const frNextBtn = document.getElementById('btn-recon-fr-next');
+  const frRepOneBtn = document.getElementById('btn-recon-fr-replace-one');
+  const frRepAllBtn = document.getElementById('btn-recon-fr-replace-all');
+  let frMatches = [];
+  let frIndex = 0;
+
+  const escRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const collectFrMatches = () => {
+    frMatches = [];
+    const q = frFindInput?.value || '';
+    const model = docStore?.getModel();
+    if (!q || !model) return;
+    const flags = frCaseChk?.checked ? 'g' : 'gi';
+    const rx = new RegExp(escRegExp(q), flags);
+    const activePg = fabricStudio?.currentPageIndex || 0;
+    const pageOrder = [activePg, ...Array.from({ length: model.pages.length }, (_, i) => i).filter((i) => i !== activePg)];
+    for (const pIdx of pageOrder) {
+      const pg = model.pages[pIdx];
+      const texts = [...(pg?.texts || [])]
+        .filter((t) => !t.provenance?.deleted && t.text)
+        .sort((a, b) => (Math.abs(a.bbox.y - b.bbox.y) > 4 ? a.bbox.y - b.bbox.y : a.bbox.x - b.bbox.x));
+      for (const t of texts) {
+        rx.lastIndex = 0;
+        let m;
+        while ((m = rx.exec(t.text)) !== null) {
+          frMatches.push({ pageIndex: pIdx, objId: t.id, start: m.index, length: m[0].length });
+          if (m[0].length === 0) break;
+        }
+      }
+    }
+  };
+
+  const focusFrMatch = async () => {
+    const total = frMatches.length;
+    if (frPrevBtn) frPrevBtn.disabled = total === 0;
+    if (frNextBtn) frNextBtn.disabled = total === 0;
+    if (frRepOneBtn) frRepOneBtn.disabled = total === 0;
+    if (frRepAllBtn) frRepAllBtn.disabled = total === 0;
+    if (total === 0) {
+      if (frCountEl) frCountEl.textContent = (frFindInput?.value || '') ? '0 matches' : '0 matches';
+      return;
+    }
+    frIndex = ((frIndex % total) + total) % total;
+    if (frCountEl) frCountEl.textContent = `${frIndex + 1} / ${total}`;
+    const hit = frMatches[frIndex];
+    if (fabricStudio) {
+      if (fabricStudio.currentPageIndex !== hit.pageIndex) {
+        await fabricStudio.goToPage(hit.pageIndex);
+      }
+      const fObj = fabricStudio.objectMap?.get(hit.objId);
+      if (fObj && fabricStudio.fabricCanvas) {
+        fabricStudio.fabricCanvas.setActiveObject(fObj);
+        fabricStudio.fabricCanvas.requestRenderAll();
+        const found = docStore?.findObject(hit.pageIndex, hit.objId);
+        if (found) renderSelectedObjectInspector({ multi: false, ...found });
+      }
+    }
+  };
+
+  const replaceInRunsAndText = (obj, q, rep, matchCase, targetStart = null) => {
+    const flags = matchCase ? '' : 'i';
+    const flagsAll = matchCase ? 'g' : 'gi';
+    if (targetStart == null) {
+      const rxAll = new RegExp(escRegExp(q), flagsAll);
+      obj.text = (obj.text || '').replace(rxAll, rep);
+      if (Array.isArray(obj.runs)) {
+        obj.runs.forEach((r) => {
+          if (r.text) r.text = r.text.replace(rxAll, rep);
+        });
+      }
+    } else {
+      const before = obj.text || '';
+      obj.text = before.slice(0, targetStart) + rep + before.slice(targetStart + q.length);
+      if (Array.isArray(obj.runs)) {
+        const rxFirst = new RegExp(escRegExp(q), flags);
+        for (const r of obj.runs) {
+          if (r.text && rxFirst.test(r.text)) {
+            r.text = r.text.replace(rxFirst, rep);
+            break;
+          }
+        }
+      }
+    }
+    obj.wrapped_lines = null;
+    obj.provenance = obj.provenance || {};
+    obj.provenance.dirty = true;
+    if (obj.provenance.origin !== 'inserted') obj.provenance.origin = 'modified';
+  };
+
+  document.getElementById('btn-recon-find-replace')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleReconPopover('btn-recon-find-replace', 'recon-find-replace-popover');
+    const pop = document.getElementById('recon-find-replace-popover');
+    if (pop && !pop.hidden) {
+      frFindInput?.focus();
+      frFindInput?.select();
+      collectFrMatches();
+      focusFrMatch();
+    }
+  });
+  document.getElementById('btn-recon-fr-close')?.addEventListener('click', () => closeReconPopovers());
+  frFindInput?.addEventListener('input', () => {
+    frIndex = 0;
+    collectFrMatches();
+    focusFrMatch();
+  });
+  frCaseChk?.addEventListener('change', () => {
+    frIndex = 0;
+    collectFrMatches();
+    focusFrMatch();
+  });
+  frPrevBtn?.addEventListener('click', () => {
+    frIndex -= 1;
+    focusFrMatch();
+  });
+  frNextBtn?.addEventListener('click', () => {
+    frIndex += 1;
+    focusFrMatch();
+  });
+  frFindInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      frIndex += e.shiftKey ? -1 : 1;
+      focusFrMatch();
+    }
+  });
+  frRepOneBtn?.addEventListener('click', async () => {
+    if (!frMatches.length || !docStore) return;
+    const hit = frMatches[frIndex];
+    const q = frFindInput?.value || '';
+    const rep = frRepInput?.value ?? '';
+    const found = docStore.findObject(hit.pageIndex, hit.objId);
+    if (!found || found.collection !== 'texts') return;
+    docStore.snapshot();
+    replaceInRunsAndText(found.obj, q, rep, Boolean(frCaseChk?.checked), hit.start);
+    docStore.notify('text-edited');
+    await fabricStudio?.render();
+    syncReconstructionModelToAts();
+    handleReconstructionStateChange({ type: 'edited' });
+    collectFrMatches();
+    await focusFrMatch();
+  });
+  frRepAllBtn?.addEventListener('click', async () => {
+    const q = frFindInput?.value || '';
+    const rep = frRepInput?.value ?? '';
+    const model = docStore?.getModel();
+    if (!q || !model || !frMatches.length) return;
+    const count = frMatches.length;
+    const matchCase = Boolean(frCaseChk?.checked);
+    docStore.snapshot();
+    const rx = new RegExp(escRegExp(q), matchCase ? 'g' : 'gi');
+    (model.pages || []).forEach((pg) => {
+      (pg.texts || []).forEach((t) => {
+        if (!t.provenance?.deleted && t.text && rx.test(t.text)) {
+          replaceInRunsAndText(t, q, rep, matchCase, null);
+        }
+      });
+    });
+    docStore.notify('text-edited');
+    await fabricStudio?.render();
+    syncReconstructionModelToAts();
+    handleReconstructionStateChange({ type: 'edited' });
+    collectFrMatches();
+    await focusFrMatch();
+    fabricStudio?._showToast?.(`Replaced ${count} occurrence(s)`);
+  });
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.recon-pop-anchor')) {
@@ -2303,6 +2492,14 @@ function bindReconstructionEvents() {
     } else if (mod && e.altKey && key === 'n') {
       e.preventDefault();
       fabricStudio?.openCommentEditor?.();
+    } else if (mod && !e.altKey && key === 'f') {
+      e.preventDefault();
+      const pop = document.getElementById('recon-find-replace-popover');
+      if (pop && pop.hidden) {
+        document.getElementById('btn-recon-find-replace')?.click();
+      } else {
+        document.getElementById('recon-fr-find')?.focus();
+      }
     } else if (e.key === 'Delete') {
       fabricStudio?.deleteSelected();
     }
@@ -3067,9 +3264,28 @@ function initStudioSplitter() {
   const savedWidth = localStorage.getItem('biotailr_sidebar_width');
   if (savedWidth && window.innerWidth > 992) {
     const widthNum = parseInt(savedWidth, 10);
-    if (widthNum >= 300 && widthNum <= 680) {
+    if (widthNum >= 250 && widthNum <= 680) {
       sidebar.style.width = `${widthNum}px`;
     }
+  }
+
+  let lastObservedSbWidth = 0;
+  let sbCompactRaf = 0;
+  const updateCompactTabsMode = (w) => {
+    if (w > 0 && Math.abs(w - lastObservedSbWidth) > 2) {
+      lastObservedSbWidth = w;
+      sidebar.classList.toggle('is-compact-tabs', w < 395);
+    }
+  };
+  updateCompactTabsMode(sidebar.getBoundingClientRect().width);
+  if (typeof ResizeObserver !== 'undefined') {
+    const sbObs = new ResizeObserver((entries) => {
+      const boxWidth = entries[0]?.borderBoxSize?.[0]?.inlineSize ?? sidebar.getBoundingClientRect().width;
+      if (!boxWidth) return;
+      cancelAnimationFrame(sbCompactRaf);
+      sbCompactRaf = requestAnimationFrame(() => updateCompactTabsMode(boxWidth));
+    });
+    sbObs.observe(sidebar);
   }
 
   let isDragging = false;
@@ -3092,13 +3308,14 @@ function initStudioSplitter() {
     let newWidth = startWidth + deltaX;
 
     // Constraints
-    const minWidth = 300;
+    const minWidth = 250;
     const maxWidth = Math.min(680, window.innerWidth * 0.55);
 
     if (newWidth < minWidth) newWidth = minWidth;
     if (newWidth > maxWidth) newWidth = maxWidth;
 
     sidebar.style.width = `${newWidth}px`;
+    updateCompactTabsMode(newWidth);
     localStorage.setItem('biotailr_sidebar_width', newWidth);
   }
 
@@ -3127,11 +3344,12 @@ function initStudioSplitter() {
     if (!isDragging || !e.touches[0]) return;
     const deltaX = e.touches[0].clientX - startX;
     let newWidth = startWidth + deltaX;
-    const minWidth = 300;
+    const minWidth = 250;
     const maxWidth = Math.min(680, window.innerWidth * 0.55);
     if (newWidth < minWidth) newWidth = minWidth;
     if (newWidth > maxWidth) newWidth = maxWidth;
     sidebar.style.width = `${newWidth}px`;
+    updateCompactTabsMode(newWidth);
   }, { passive: true });
 
   document.addEventListener('touchend', () => {
