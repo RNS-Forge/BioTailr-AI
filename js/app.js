@@ -15,6 +15,7 @@ import { parsePdfResume, structureResumeData, saveDynamicProfile, getSavedDynami
 import { ReconstructionClient } from './reconstruction-client.js';
 import { DocumentModelStore } from './document-model.js';
 import { FabricPdfStudio } from './fabric-pdf-studio.js';
+import { buildRoleResumePdfBytes } from './role-pdf-builder.js';
 
 // Application State
 const state = {
@@ -297,7 +298,7 @@ export function showView(viewName) {
 
   if (viewName === 'studio') {
     if (state.studioMode === 'reconstruction' && docStore?.getModel()) {
-      setStudioMode('reconstruction');
+      setStudioMode('reconstruction', { defaultTab: state.customPdfLoaded ? 'inspector' : 'rules' });
     } else {
       if (!state.currentProfile) {
         const baseProfile = RESUME_ARCHETYPES[state.selectedArchetypeId].profile;
@@ -470,11 +471,12 @@ async function executeTailoringFlow(targetRole, refinements = '') {
     state.currentProfile = optimizedProfile;
     state.atsData = evaluateAtsScore(optimizedProfile, targetRole, aiResult.archetypeId);
     updateProcessingStep(4, 'completed');
-    await delay(250);
+    await delay(200);
 
-    // Render Studio Workspace in ATS Tailor Mode
-    setStudioMode('ats');
-    renderStudioWorkspace();
+    // Render Studio Workspace & compile tailored Role PDF into unified Fabric Reconstruction Studio
+    renderStudioWorkspace({ skipPdfEditor: true });
+    const roleFilename = getResumeDownloadFilename('pdf');
+    await loadRoleResumeIntoReconstructionStudio(optimizedProfile, roleFilename, { defaultTab: 'rules' });
     showProcessingOverlay(false);
     showView('studio');
 
@@ -489,7 +491,8 @@ async function executeTailoringFlow(targetRole, refinements = '') {
     state.currentProfile = profile;
     state.selectedArchetypeId = fallbackArch;
     state.atsData = evaluateAtsScore(profile, targetRole, fallbackArch);
-    renderStudioWorkspace();
+    renderStudioWorkspace({ skipPdfEditor: true });
+    await loadRoleResumeIntoReconstructionStudio(profile, getResumeDownloadFilename('pdf'), { defaultTab: 'rules' });
     showView('studio');
   }
 }
@@ -1118,11 +1121,17 @@ function syncReconstructionModelToAts() {
   if (!rawText.trim()) return;
   try {
     const parsed = structureResumeData(rawText, model.filename || 'Uploaded_Resume.pdf');
-    state.customProfile = parsed;
-    state.currentProfile = parsed;
-    const detectedRole = parsed.title || state.targetRole || 'Software Engineer';
-    state.selectedArchetypeId = matchArchetype(detectedRole);
-    state.atsData = evaluateAtsScore(parsed, state.targetRole || detectedRole, state.selectedArchetypeId);
+    if (state.customPdfLoaded) {
+      state.customProfile = parsed;
+      state.currentProfile = parsed;
+      const detectedRole = parsed.title || state.targetRole || 'Software Engineer';
+      state.selectedArchetypeId = matchArchetype(detectedRole);
+      state.atsData = evaluateAtsScore(parsed, state.targetRole || detectedRole, state.selectedArchetypeId);
+    } else {
+      const merged = { ...(state.currentProfile || {}), ...parsed };
+      state.currentProfile = merged;
+      state.atsData = evaluateAtsScore(merged, state.targetRole, state.selectedArchetypeId);
+    }
     renderStudioWorkspace({ skipPdfEditor: true });
   } catch (e) {
     console.warn('[BioTailr] Live PDF->ATS sync warning:', e);
@@ -1714,18 +1723,77 @@ function handlePdfTextChange({ profile, fullDocumentText }) {
   }
 }
 
+let _rolePdfBuildSeq = 0;
+
+/**
+ * Compiles a structured Role Resume profile into a real A4 vector PDF and loads it
+ * into the unified Fabric Reconstruction Studio so Find & Replace, canvas tools,
+ * Inspector, Edit Content, Split Compare, and vector PDF export all work identically.
+ */
+async function loadRoleResumeIntoReconstructionStudio(profile, filename = 'Tailored_Resume.pdf', opts = {}) {
+  const buildSeq = ++_rolePdfBuildSeq;
+  if (!profile) return;
+
+  // Keep fallback HTML synchronized for Download HTML / print
+  const htmlContainer = document.getElementById('resume-render-container');
+  if (htmlContainer) {
+    htmlContainer.innerHTML = generateResumeHtml(profile, state.selectedArchetypeId);
+    try { autoBalanceResumeToOnePage(); } catch (e) {}
+  }
+
+  if (!reconstructionClient || !fabricStudio) {
+    if (pdfEditor) pdfEditor.loadProfile(profile, filename);
+    return;
+  }
+
+  try {
+    const pdfBytes = await buildRoleResumePdfBytes(profile, state.selectedArchetypeId);
+    if (buildSeq !== _rolePdfBuildSeq) return;
+
+    state.customPdfLoaded = false;
+    state.uploadedFile = null;
+
+    const reconResult = await reconstructionClient.reconstructFromBytes(pdfBytes, filename);
+    if (buildSeq !== _rolePdfBuildSeq) return;
+
+    const defaultTab = opts.defaultTab || 'rules';
+    setStudioMode('reconstruction', { defaultTab });
+    await fabricStudio.loadReconstruction(reconResult);
+    if (buildSeq !== _rolePdfBuildSeq) return;
+
+    const zoomLabel = document.getElementById('pdf-zoom-level-label');
+    if (zoomLabel) zoomLabel.textContent = `${Math.round((fabricStudio.zoom || 1.15) * 100)}%`;
+
+    const roleLabel = document.getElementById('studio-role-badge');
+    if (roleLabel) roleLabel.textContent = state.targetRole || profile.title || 'Tailored Resume';
+
+    renderReconstructionSummary(reconResult.model);
+    updateReconToolbarVisibility(null);
+    if (document.getElementById('panel-sidebar-editor')?.style.display !== 'none') {
+      renderReconstructionLiveEditor();
+    }
+    refreshLocalStoragePanel();
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (msg.includes('aborted') || msg.includes('superseded') || msg.includes('cancelled')) return;
+    console.warn('[BioTailr] Role PDF reconstruction fallback to legacy sheet:', err);
+    if (pdfEditor) {
+      setStudioMode('ats');
+      pdfEditor.loadProfile(profile, filename);
+    }
+  }
+}
+
 /**
  * Ensures the candidate's active tailored or uploaded profile is loaded into the PDF Editor
  */
 async function ensurePdfCanvasLoaded() {
-  if (!pdfEditor) return;
-
-  const profileToLoad = state.currentProfile 
+  const profileToLoad = state.currentProfile
     || (state.selectedArchetypeId && RESUME_ARCHETYPES[state.selectedArchetypeId]?.profile);
 
   if (profileToLoad) {
     const filename = `${(profileToLoad.fullName || 'Candidate').replace(/\s+/g, '_')}_Tailored_Resume.pdf`;
-    pdfEditor.loadProfile(profileToLoad, filename);
+    await loadRoleResumeIntoReconstructionStudio(profileToLoad, filename, { defaultTab: 'rules' });
   } else {
     renderPdfEmptyState();
   }
@@ -1779,11 +1847,10 @@ function renderPdfEmptyState() {
  * Loads a verified ATS base resume directly into the PDF Editor
  */
 async function loadSamplePdfResume() {
-  if (!pdfEditor) return;
   const sampleProfile = state.currentProfile || RESUME_ARCHETYPES[state.selectedArchetypeId || 'developer'].profile;
   state.currentProfile = sampleProfile;
   const filename = `${(sampleProfile.fullName || 'Sample').replace(/\s+/g, '_')}_Sample_Resume.pdf`;
-  pdfEditor.loadProfile(sampleProfile, filename);
+  await loadRoleResumeIntoReconstructionStudio(sampleProfile, filename, { defaultTab: 'rules' });
 }
 
 /**
@@ -2003,7 +2070,7 @@ async function handleUploadedPdfFile(file, context = 'landing') {
 /**
  * Switches Studio UI between 'reconstruction' (Original PDF Editor) and 'ats' (ATS Template Mode)
  */
-function setStudioMode(mode) {
+function setStudioMode(mode, opts = {}) {
   state.studioMode = mode === 'reconstruction' ? 'reconstruction' : 'ats';
   const isRecon = state.studioMode === 'reconstruction';
 
@@ -2029,23 +2096,20 @@ function setStudioMode(mode) {
     optInspector.disabled = !showInspector;
   }
 
-  if (isRecon) {
-    if (btnInspector) btnInspector.classList.add('active');
-    if (btnRules) btnRules.classList.remove('active');
-    if (btnEditor) btnEditor.classList.remove('active');
-    if (selTab) selTab.value = 'inspector';
-    if (panelInspector) panelInspector.style.display = 'flex';
-    if (panelRules) panelRules.style.display = 'none';
-    if (panelEditor) panelEditor.style.display = 'none';
-  } else {
-    if (btnInspector) btnInspector.classList.remove('active');
-    if (btnRules) btnRules.classList.add('active');
-    if (btnEditor) btnEditor.classList.remove('active');
-    if (selTab) selTab.value = 'rules';
-    if (panelInspector) panelInspector.style.display = 'none';
-    if (panelRules) panelRules.style.display = 'flex';
-    if (panelEditor) panelEditor.style.display = 'none';
-  }
+  const targetTab = isRecon
+    ? (opts.defaultTab || 'inspector')
+    : 'rules';
+
+  [
+    [btnInspector, panelInspector, 'inspector'],
+    [btnRules, panelRules, 'rules'],
+    [btnEditor, panelEditor, 'editor'],
+  ].forEach(([btn, panel, key]) => {
+    const active = key === targetTab;
+    if (btn) btn.classList.toggle('active', active);
+    if (panel) panel.style.display = active ? 'flex' : 'none';
+  });
+  if (selTab) selTab.value = targetTab;
 }
 
 function bindReconstructionEvents() {
