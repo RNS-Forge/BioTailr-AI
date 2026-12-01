@@ -175,6 +175,7 @@ export function isIconSpan(text, fontName) {
 }
 
 const KNOWN_FONT_MAP = [
+  [['lora'], 'Lora'],
   [['times', 'nimbusrom', 'liberationserif', 'texgyretermes', 'lmroman', 'cmr', 'cmbx'], 'Times New Roman'],
   [['georgia', 'charter', 'xcharter', 'libertine', 'palatino', 'palladio'], 'Georgia'],
   [['garamond', 'ebgaramond'], 'Garamond'],
@@ -199,6 +200,8 @@ export function mapPdfFontToWeb(pdfFontName, flags = 0, fontMeta = null) {
   const clean = raw.includes('+') ? raw.split('+', 2)[1] : raw;
   const lower = clean.toLowerCase();
 
+  const isSemiBold = /semibold|demibold|demi|-sb|_sb|600|w6/.test(lower);
+  const isMedium = !isSemiBold && /medium|-md|_md|500|w5/.test(lower);
   const isBold =
     Boolean(fontMeta?.bold) ||
     Boolean(flags & (1 << 4)) ||
@@ -214,20 +217,21 @@ export function mapPdfFontToWeb(pdfFontName, flags = 0, fontMeta = null) {
   const isSerif =
     Boolean(fontMeta?.serif) ||
     Boolean(flags & (1 << 2)) ||
-    /times|georgia|garamond|cambria|serif|palatino|palladio|baskerville|charter|libertine|cmr|cmbx|cmti|lmroman|sourceserif/.test(lower);
+    /times|georgia|garamond|cambria|serif|lora|palatino|palladio|baskerville|charter|libertine|cmr|cmbx|cmti|lmroman|sourceserif/.test(lower);
 
   const weight = isBold ? 'bold' : 'normal';
+  const cssWeight = isBold ? (isSemiBold ? '600' : isMedium ? '500' : 'bold') : 'normal';
   const style = isItalic ? 'italic' : 'normal';
 
   for (const [keys, family] of KNOWN_FONT_MAP) {
     if (keys.some((k) => lower.includes(k))) {
       const substituted = lower !== family.toLowerCase() && lower !== `${family.toLowerCase()}mt`;
-      return { family, weight, style, substituted };
+      return { family, weight, cssWeight, style, substituted };
     }
   }
-  if (isMono) return { family: 'Courier New', weight, style, substituted: true };
-  if (isSerif) return { family: 'Times New Roman', weight, style, substituted: true };
-  return { family: 'Helvetica', weight, style, substituted: Boolean(clean) };
+  if (isMono) return { family: 'Courier New', weight, cssWeight, style, substituted: true };
+  if (isSerif) return { family: 'Times New Roman', weight, cssWeight, style, substituted: true };
+  return { family: 'Helvetica', weight, cssWeight, style, substituted: Boolean(clean) };
 }
 
 export function transformSvgPath(d, matrix, offsetX = 0, offsetY = 0) {

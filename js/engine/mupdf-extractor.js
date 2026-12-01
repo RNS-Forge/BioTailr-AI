@@ -18,6 +18,7 @@ import {
   isIconSpan,
   makeBox,
   mapPdfFontToWeb,
+  mergeBoxes,
   pxToPt,
   sha256Hex,
   shiftSvgPathToLocal,
@@ -575,6 +576,86 @@ function walkPathTransformed(path, ctm, originX, originY) {
   return { svgPath: parts.join(' '), cmds };
 }
 
+/** Exact tight bounding box [minX, minY, maxX, maxY] of transformed path commands (zero stroke bloat). */
+function computeTightCmdsBounds(cmds) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let cx = 0;
+  let cy = 0;
+
+  const expandPt = (px, py) => {
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  };
+
+  const expandCubic1D = (p0, p1, p2, p3, isX) => {
+    expandPt(isX ? p0 : cx, isX ? cy : p0);
+    expandPt(isX ? p3 : cx, isX ? cy : p3);
+    const a = -p0 + 3 * p1 - 3 * p2 + p3;
+    const b = 2 * (p0 - 2 * p1 + p2);
+    const c = p1 - p0;
+    const roots = [];
+    if (Math.abs(a) < 1e-9) {
+      if (Math.abs(b) > 1e-9) roots.push(-c / b);
+    } else {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        roots.push((-b + sq) / (2 * a), (-b - sq) / (2 * a));
+      }
+    }
+    for (const t of roots) {
+      if (t > 0 && t < 1) {
+        const mt = 1 - t;
+        const val = mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3;
+        if (isX) {
+          if (val < minX) minX = val;
+          if (val > maxX) maxX = val;
+        } else {
+          if (val < minY) minY = val;
+          if (val > maxY) maxY = val;
+        }
+      }
+    }
+  };
+
+  for (const cmd of cmds) {
+    if (cmd.op === 'M' || cmd.op === 'L') {
+      cx = cmd.x;
+      cy = cmd.y;
+      expandPt(cx, cy);
+    } else if (cmd.op === 'C') {
+      expandCubic1D(cx, cmd.x1, cmd.x2, cmd.x3, true);
+      expandCubic1D(cy, cmd.y1, cmd.y2, cmd.y3, false);
+      cx = cmd.x3;
+      cy = cmd.y3;
+      expandPt(cx, cy);
+    }
+  }
+  if (!Number.isFinite(minX)) return [0, 0, 1, 1];
+  return [minX, minY, maxX, maxY];
+}
+
+function cmdsToSvgPath(cmds, originX, originY) {
+  const parts = [];
+  for (const cmd of cmds) {
+    if (cmd.op === 'M') parts.push(`M ${(cmd.x - originX).toFixed(2)} ${(cmd.y - originY).toFixed(2)}`);
+    else if (cmd.op === 'L') parts.push(`L ${(cmd.x - originX).toFixed(2)} ${(cmd.y - originY).toFixed(2)}`);
+    else if (cmd.op === 'C') {
+      parts.push(
+        `C ${(cmd.x1 - originX).toFixed(2)} ${(cmd.y1 - originY).toFixed(2)} ${(cmd.x2 - originX).toFixed(2)} ${(cmd.y2 - originY).toFixed(2)} ${(cmd.x3 - originX).toFixed(2)} ${(cmd.y3 - originY).toFixed(2)}`
+      );
+    } else if (cmd.op === 'Z') {
+      parts.push('Z');
+    }
+  }
+  return parts.join(' ');
+}
+
 function isSimpleAxisRectCmds(cmds) {
   if (cmds.length < 4 || cmds.length > 5) return false;
   if (cmds[0].op !== 'M') return false;
@@ -595,6 +676,8 @@ function clusterVectorIcons(vectors, pageIndex) {
   const smallIndices = [];
   vectors.forEach((v, idx) => {
     if (v.semantic_role === 'divider' || v.semantic_role === 'background_panel') return;
+    // Never cluster standalone small bullet dots into icons
+    if (v.shape_type === 'circle' && Math.max(v.bbox.width, v.bbox.height) <= 7.5 && v.style?.fill_color) return;
     if (v.bbox.width <= 38 && v.bbox.height <= 38 && Math.max(v.bbox.width, v.bbox.height) >= 4) {
       smallIndices.push(idx);
     }
@@ -640,6 +723,19 @@ function clusterVectorIcons(vectors, pageIndex) {
     const v0 = vectors[comp[0]];
     const maxDim = Math.max(v0.bbox.width, v0.bbox.height);
     const cmdCount = (v0.subpaths || []).reduce((acc, sp) => acc + (sp.commands?.length || 0), 0);
+
+    // Absorb any tiny interior sub-paths/cutouts (e.g. white "in" letters inside LinkedIn rounded icon)
+    const compBox0 = comp.length === 1 ? v0.bbox : mergeBoxes(comp.map((i) => vectors[i].bbox));
+    vectors.forEach((vi, vIdx) => {
+      if (consumed.has(vIdx) || comp.includes(vIdx)) return;
+      if (vi.semantic_role === 'background_panel') return;
+      if (vi.bbox.width <= 8 && vi.bbox.height <= 8 &&
+          vi.bbox.x >= compBox0.x - 1.2 && boxX2(vi.bbox) <= boxX2(compBox0) + 1.2 &&
+          vi.bbox.y >= compBox0.y - 1.2 && boxY2(vi.bbox) <= boxY2(compBox0) + 1.2) {
+        comp.push(vIdx);
+      }
+    });
+
     const isComplexSingle =
       comp.length === 1 &&
       v0.shape_type === 'path' &&
@@ -878,13 +974,23 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
 
     const lineTextParts = [];
     const runs = [];
-    let dominantStyle = null;
-    let dominantLen = -1;
+    const styleCharCounts = new Map();
+    let totalNonWsChars = 0;
+    let normalWeightChars = 0;
+
+    // Drop trailing whitespace-only spans so line bbox width is not padded invisibly
+    while (spans.length && !spans[spans.length - 1].chars.join('').trim()) {
+      spans.pop();
+    }
 
     for (let sIdx = 0; sIdx < spans.length; sIdx++) {
       const sp = spans[sIdx];
-      const stext = sp.chars.join('');
+      let stext = sp.chars.join('');
       if (!stext) continue;
+      if (runs.length === 0) {
+        stext = stext.replace(/^[\s\u00a0]+/, '');
+        if (!stext) continue;
+      }
 
       if (isIconSpan(stext, sp.fontName)) {
         fontIconSeq += 1;
@@ -927,6 +1033,7 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
         font_substituted: mapped.substituted,
         font_size: Math.round(sp.fontSize * 100) / 100,
         font_weight: mapped.weight,
+        font_weight_css: mapped.cssWeight || mapped.weight,
         font_style: mapped.style,
         color: sp.colorHex,
         opacity: 1,
@@ -937,9 +1044,14 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
         char_spacing: null,
         link_uri: null,
       };
-      if (stext.trim().length > dominantLen) {
-        dominantLen = stext.trim().length;
-        dominantStyle = styleObj;
+      const nonWsLen = stext.replace(/[\s\u00a0]+/g, '').length;
+      if (nonWsLen > 0) {
+        totalNonWsChars += nonWsLen;
+        if (styleObj.font_weight === 'normal') normalWeightChars += nonWsLen;
+        const sKey = `${styleObj.font_family}|${styleObj.font_size}|${styleObj.font_weight}|${styleObj.font_weight_css}|${styleObj.font_style}|${styleObj.color}`;
+        const prevEntry = styleCharCounts.get(sKey) || { count: 0, style: styleObj };
+        prevEntry.count += nonWsLen;
+        styleCharCounts.set(sKey, prevEntry);
       }
 
       runs.push({
@@ -951,6 +1063,19 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
         direction: [dir[0], dir[1]],
       });
       lineTextParts.push(stext);
+    }
+
+    let dominantStyle = null;
+    let dominantCount = -1;
+    for (const entry of styleCharCounts.values()) {
+      if (entry.count > dominantCount) {
+        dominantCount = entry.count;
+        dominantStyle = structuredClone(entry.style);
+      }
+    }
+    if (dominantStyle && totalNonWsChars > 0 && normalWeightChars / totalNonWsChars >= 0.42) {
+      dominantStyle.font_weight = 'normal';
+      dominantStyle.font_weight_css = 'normal';
     }
 
     const fullText = lineTextParts.join('');
@@ -1004,6 +1129,8 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
     },
     onChar(c, origin, font, size, quad, color) {
       if (!curLine) return;
+      // Do not open the first visible span on a leading space glyph; preserve exact visual left X
+      if (!curSpan && curLine.spans.length === 0 && (c === ' ' || c === '\u00a0')) return;
       const qBox = quadToBox(quad);
       const fname = font?.getName?.() || '';
       const fMeta = {
@@ -1032,7 +1159,8 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
         };
       } else {
         // Insert space if MuPDF reported horizontal word jump without whitespace char
-        if (c !== ' ' && curSpan.chars.length && curSpan.chars[curSpan.chars.length - 1] !== ' ') {
+        const prevCh = curSpan.chars.length ? curSpan.chars[curSpan.chars.length - 1] : '';
+        if (c !== ' ' && c !== '\u00a0' && prevCh && prevCh !== ' ' && prevCh !== '\u00a0') {
           const gap = qBox.x - curSpan.lastX2;
           if (gap > (size || 10) * 0.25) {
             curSpan.chars.push(' ');
@@ -1086,9 +1214,9 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
 
   const dev = new mupdf.Device({
     clipPath(path, _eo, ctm) {
-      const b = path.getBounds(zeroStroke, ctm);
-      const box = makeBox(b[0], b[1], Math.max(0.5, b[2] - b[0]), Math.max(0.5, b[3] - b[1]));
       const { cmds } = walkPathTransformed(path, ctm, 0, 0);
+      const b = cmds.length ? computeTightCmdsBounds(cmds) : path.getBounds(zeroStroke, ctm);
+      const box = makeBox(b[0], b[1], Math.max(0.5, b[2] - b[0]), Math.max(0.5, b[3] - b[1]));
       clipStack.push({ box, hasCurve: cmds.some((c) => c.op === 'C'), cmds });
       if (cmds.some((c) => c.op === 'C')) {
         curvedClips.push({ box, cmds });
@@ -1108,13 +1236,14 @@ export async function extractNativePage(mupdf, doc, pageIndex, assetsRegistry = 
       rawImages.push({ image, ctm: [...ctm], alpha, bbox: unitSquareToBox(ctm) });
     },
     fillPath(path, evenOdd, ctm, colorspace, color, alpha) {
-      const b = path.getBounds(zeroStroke, ctm);
+      const { cmds } = walkPathTransformed(path, ctm, 0, 0);
+      const b = cmds.length ? computeTightCmdsBounds(cmds) : path.getBounds(zeroStroke, ctm);
       const rw = Math.max(0.5, b[2] - b[0]);
       const rh = Math.max(0.5, b[3] - b[1]);
       const fillHex = colorArrayToHex(color, colorspace?.getName?.() || '');
       if (rw * rh >= pageArea * 0.92 && fillHex.toLowerCase() === '#ffffff') return;
 
-      const { svgPath, cmds } = walkPathTransformed(path, ctm, b[0], b[1]);
+      const svgPath = cmdsToSvgPath(cmds, b[0], b[1]);
       rawVectors.push({
         bbox: makeBox(b[0], b[1], rw, rh),
         svgPath,

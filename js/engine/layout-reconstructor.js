@@ -96,7 +96,22 @@ export function detectColumns(lines, vectors, pageWidth, pageHeight) {
     const gutterMid = (bestGutter[0] + bestGutter[1]) / 2;
     const leftCnt = narrowLines.filter((ln) => ln.bbox.x + ln.bbox.width / 2 < gutterMid).length;
     const rightCnt = narrowLines.filter((ln) => ln.bbox.x + ln.bbox.width / 2 >= gutterMid).length;
-    if (leftCnt >= 3 && rightCnt >= 3) {
+    const crossingBodyLines = lines.filter(
+      (ln) =>
+        ln.bbox.y > pageHeight * 0.14 &&
+        ln.bbox.x < gutterMid - 20 &&
+        boxX2(ln.bbox) > gutterMid + 20
+    ).length;
+    const crossingDividers = vectors.filter(
+      (v) =>
+        v.semantic_role === 'divider' &&
+        v.bbox.height <= 3 &&
+        v.bbox.x < gutterMid - 20 &&
+        boxX2(v.bbox) > gutterMid + 20
+    ).length;
+    const isSingleColWithRightDates =
+      crossingBodyLines >= 3 && (crossingBodyLines >= Math.min(leftCnt, rightCnt) || crossingDividers >= 2);
+    if (leftCnt >= 3 && rightCnt >= 3 && !isSingleColWithRightDates) {
       return [makeBox(0, 0, gutterMid, pageHeight), makeBox(gutterMid, 0, Math.max(1, pageWidth - gutterMid), pageHeight)];
     }
   }
@@ -223,12 +238,26 @@ function canMergeLines(prev, cur, curIsBulletStart = false) {
   if (Math.abs(prev.bbox.y - cur.bbox.y) < Math.max(3, (prev.style?.font_size || 10) * 0.45)) return false;
   if (curIsBulletStart || BULLET_PREFIX_RE.test(cur.text || '')) return false;
   if (Math.abs((prev.style?.font_size || 10) - (cur.style?.font_size || 10)) > 1) return false;
-  if (prev.style?.font_weight !== cur.style?.font_weight) return false;
+  if (prev.style?.font_weight !== cur.style?.font_weight) {
+    // Allow wrapped paragraph continuations where inline bold keywords outnumber normal connectors on one line
+    const sameFam = (prev.style?.font_family || '') === (cur.style?.font_family || '');
+    const prevMixedOrOpen =
+      (prev.runs || []).some((r) => r.style?.font_weight === 'normal') &&
+      !/[.!?]$/.test((prev.text || '').trim());
+    const xDiffWeight = Math.abs(cur.bbox.x - prev.bbox.x);
+    if (!(sameFam && prevMixedOrOpen && xDiffWeight <= 12)) return false;
+  }
   if ((prev.style?.color || '#000000').toLowerCase() !== (cur.style?.color || '#000000').toLowerCase()) return false;
 
-  const prevLinks = (prev.runs || []).map((r) => r.style?.link_uri).filter(Boolean).join('|');
-  const curLinks = (cur.runs || []).map((r) => r.style?.link_uri).filter(Boolean).join('|');
-  if ((prevLinks || curLinks) && prevLinks !== curLinks) return false;
+  const prevLinks = (prev.runs || []).map((r) => r.style?.link_uri).filter(Boolean);
+  const curLinks = (cur.runs || []).map((r) => r.style?.link_uri).filter(Boolean);
+  if (prevLinks.length || curLinks.length) {
+    const prevLastLink = prevLinks[prevLinks.length - 1] || null;
+    const curFirstLink = curLinks[0] || null;
+    if (prevLinks.join('|') !== curLinks.join('|') && !(prevLastLink && curFirstLink && prevLastLink === curFirstLink)) {
+      return false;
+    }
+  }
 
   const vGap = cur.bbox.y - boxY2(prev.bbox);
   const maxGap = Math.max(3, (prev.style?.font_size || 10) * 0.72);
@@ -366,10 +395,10 @@ export function reconstructPageLayout({
 
   const bulletMarkers = [
     ...vectors
-      .filter((v) => v.semantic_role !== 'divider' && Math.max(v.bbox.width, v.bbox.height) <= 10.5 && Math.min(v.bbox.width, v.bbox.height) >= 1.5)
+      .filter((v) => v.semantic_role !== 'divider' && Math.max(v.bbox.width, v.bbox.height) <= 7.5 && Math.min(v.bbox.width, v.bbox.height) >= 1.5)
       .map((v) => v.bbox),
     ...icons
-      .filter((ic) => (ic.source_type === 'font_icon' || ic.source_type === 'vector_cluster') && Math.max(ic.bbox.width, ic.bbox.height) <= 11)
+      .filter((ic) => ic.source_type === 'font_icon' && Math.max(ic.bbox.width, ic.bbox.height) <= 7.2)
       .map((ic) => ic.bbox),
   ];
 
@@ -394,6 +423,7 @@ export function reconstructPageLayout({
 
     const grouped = [];
     const zoneBaselines = [];
+    const zoneLineParts = [];
     for (const ln of zLines) {
       const curIsBullet = isBulletMarkerAdjacent(ln, bulletMarkers);
       if (grouped.length && canMergeLines(grouped[grouped.length - 1], ln, curIsBullet)) {
@@ -408,22 +438,43 @@ export function reconstructPageLayout({
         if (ln.provenance.low_confidence) prev.provenance.low_confidence = true;
         prev.provenance.confidence = Math.min(prev.provenance.confidence ?? 1, ln.provenance.confidence ?? 1);
         zoneBaselines[zoneBaselines.length - 1].push(lineBaseline(ln));
+        zoneLineParts[zoneLineParts.length - 1].push({ text: ln.text, bbox: cloneBox(ln.bbox) });
       } else {
         const copyObj = structuredClone(ln);
         if (curIsBullet) copyObj.role = 'bullet';
         grouped.push(copyObj);
         zoneBaselines.push([lineBaseline(ln)]);
+        zoneLineParts.push([{ text: ln.text, bbox: cloneBox(ln.bbox) }]);
       }
     }
+
+    const wideZoneBoxes = zoneLineParts.flat().filter((lp) => lp.bbox.width >= widthPt * 0.58);
+    const zoneRightEdge = wideZoneBoxes.length ? Math.max(...wideZoneBoxes.map((lp) => boxX2(lp.bbox))) : 0;
 
     const childIds = [];
     const grpId = `p${pageIndex}_grp_${zIdx === -1 ? 'hdr' : `col${zIdx}`}`;
     for (let i = 0; i < grouped.length; i++) {
       const obj = grouped[i];
       const bList = zoneBaselines[i];
+      const parts = zoneLineParts[i];
       readingCounter += 1;
       obj.reading_order = readingCounter;
       if (obj.role !== 'bullet') obj.role = inferTextRole(obj, bodyFontSize);
+
+      // Detect justified PDF paragraphs: lines 0..N-2 hit right edge tightly while last line ends earlier
+      if (parts.length >= 2 && zoneRightEdge > 0 && !/:\s*$/.test(parts[0].text)) {
+        const nonLastAllFlush = parts.slice(0, -1).every((lp) => {
+          const rx2 = boxX2(lp.bbox);
+          return lp.bbox.width >= widthPt * 0.58 && Math.abs(rx2 - zoneRightEdge) <= 5.5;
+        });
+        const lastShort = boxX2(parts[parts.length - 1].bbox) < zoneRightEdge - 12;
+        if (nonLastAllFlush && lastShort) {
+          obj.style.align = 'justify';
+          obj.wrapped_lines = parts.map((lp) => lp.text.trim());
+          obj.text = parts.map((lp) => lp.text.replace(/\s+$/, '').replace(/^\s+/, '')).join(' ');
+          obj.provenance.original_text = obj.text;
+        }
+      }
       if (bList.length > 1 && obj.style?.font_size > 0) {
         const deltas = [];
         for (let k = 1; k < bList.length; k++) {

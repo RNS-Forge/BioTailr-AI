@@ -728,6 +728,9 @@ export class FabricPdfStudio {
     if (/^georgia$/i.test(raw)) {
       return `${pdfAlias}Georgia, Tinos, serif`;
     }
+    if (/^lora$/i.test(raw)) {
+      return `${pdfAlias}"Lora", Georgia, Tinos, serif`;
+    }
     return `${pdfAlias}"${raw}", Arial, Arimo, sans-serif`;
   }
 
@@ -783,7 +786,7 @@ export class FabricPdfStudio {
       const charStyle = {
         fontFamily: this._resolveCanvasFontFamily(rStyle.font_family || t.style?.font_family, rStyle.original_font_name || ''),
         fontSize: Math.max(5, Number(rStyle.font_size || t.style?.font_size || 10)),
-        fontWeight: rStyle.font_weight || 'normal',
+        fontWeight: rStyle.font_weight_css || rStyle.font_weight || 'normal',
         fontStyle: rStyle.font_style || 'normal',
         underline: Boolean(rStyle.underline),
         fill: rStyle.color || t.style?.color || '#000000'
@@ -809,7 +812,8 @@ export class FabricPdfStudio {
     const fabricLineHeight = Math.max(0.85, Math.min(2.2, pdfLineHeight / 1.13));
     const isLowConf = Boolean(t.provenance?.low_confidence);
     const isOcr = Boolean(t.provenance?.ocr_engine) || t.provenance?.origin === 'ocr';
-    const expectedLineCount = (t.text || '').split('\n').length;
+    const isJustifiedSoftWrap = st.align === 'justify' && Array.isArray(t.wrapped_lines) && t.wrapped_lines.length > 1;
+    const expectedLineCount = isJustifiedSoftWrap ? t.wrapped_lines.length : (t.text || '').split('\n').length;
     const isMultiline = expectedLineCount > 1;
 
     // Align Fabric line-0 baseline strictly to PyMuPDF origin.y (Fabric baseline = top + fontSize * (1.13 - 0.222))
@@ -818,9 +822,11 @@ export class FabricPdfStudio {
       ? Math.max(0, firstBaselineY - fontSize * 0.908)
       : Math.max(0, t.bbox.y);
 
-    const boxWidth = isMultiline
-      ? Math.max(24, t.bbox.width + Math.max(8, fontSize * 0.7))
-      : Math.max(24, t.bbox.width + Math.max(10, fontSize * 0.8));
+    const boxWidth = isJustifiedSoftWrap
+      ? Math.max(24, t.bbox.width + 0.5)
+      : isMultiline
+        ? Math.max(24, t.bbox.width + Math.max(8, fontSize * 0.7))
+        : Math.max(24, t.bbox.width + Math.max(10, fontSize * 0.8));
 
     const runStyles = this._buildFabricRunStyles(t);
 
@@ -830,13 +836,13 @@ export class FabricPdfStudio {
       width: boxWidth,
       fontFamily: this._resolveCanvasFontFamily(st.font_family, st.original_font_name),
       fontSize,
-      fontWeight: st.font_weight || 'normal',
+      fontWeight: st.font_weight_css || st.font_weight || 'normal',
       fontStyle: st.font_style || 'normal',
       underline: Boolean(st.underline),
       linethrough: Boolean(st.linethrough),
       fill: st.color || '#000000',
       opacity: st.opacity ?? 1,
-      textAlign: st.align || 'left',
+      textAlign: isJustifiedSoftWrap ? 'justify-left' : (st.align || 'left'),
       lineHeight: fabricLineHeight,
       padding: 0,
       styles: runStyles || {},
@@ -867,6 +873,26 @@ export class FabricPdfStudio {
         if (clampedCs !== 0) {
           tb.set({ charSpacing: clampedCs });
         }
+      }
+    } else if (isJustifiedSoftWrap && tb._textLines) {
+      if (tb._textLines.length > expectedLineCount) {
+        for (const csTry of [-6, -12, -18, -24]) {
+          tb.set({ charSpacing: csTry });
+          if ((tb._textLines?.length || expectedLineCount) <= expectedLineCount) break;
+        }
+      } else if (tb._textLines.length < expectedLineCount) {
+        // Fallback to exact PDF line breaks if browser font metrics fit fewer lines than original PDF
+        const explicitText = t.wrapped_lines.join('\n');
+        const patchedModel = { ...t, text: explicitText, wrapped_lines: null, style: { ...st, align: 'left' } };
+        tb.set({
+          text: explicitText,
+          textAlign: 'left',
+          width: Math.max(24, t.bbox.width + Math.max(8, fontSize * 0.7)),
+          styles: this._buildFabricRunStyles(patchedModel) || {},
+        });
+      }
+      if ((tb._textLines?.length || 0) > expectedLineCount) {
+        tb.set({ width: boxWidth + Math.max(6, fontSize * 0.8), charSpacing: 0 });
       }
     } else if (isMultiline && tb._textLines && tb._textLines.length > expectedLineCount) {
       // Prevent unintended extra soft-wrap on pre-wrapped PDF paragraphs
@@ -1114,6 +1140,9 @@ export class FabricPdfStudio {
       };
       if (typeof hit.obj.style.char_spacing === 'number') {
         patchObj.charSpacing = hit.obj.style.char_spacing;
+      }
+      if ('font_weight' in stylePatch) {
+        this.store.updateObjectStyle(this.currentPageIndex, active.bioTailrId, { font_weight_css: stylePatch.font_weight });
       }
       if (active.styles && Object.keys(active.styles).length > 0) {
         const charPatch = {};

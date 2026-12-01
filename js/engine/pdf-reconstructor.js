@@ -145,7 +145,7 @@ function mapStyleToStandardFontKey(style = {}) {
     if (italic) return StandardFonts.CourierOblique;
     return StandardFonts.Courier;
   }
-  if (fam.includes('times') || fam.includes('georgia') || fam.includes('garamond') || fam.includes('cambria') || fam.includes('merriweather') || fam.includes('serif')) {
+  if (fam.includes('times') || fam.includes('georgia') || fam.includes('garamond') || fam.includes('cambria') || fam.includes('lora') || fam.includes('merriweather') || fam.includes('serif')) {
     if (bold && italic) return StandardFonts.TimesRomanBoldItalic;
     if (bold) return StandardFonts.TimesRomanBold;
     if (italic) return StandardFonts.TimesRomanItalic;

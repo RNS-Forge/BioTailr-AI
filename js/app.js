@@ -1987,7 +1987,8 @@ function bindReconstructionEvents() {
   const syncToolbarButtonStates = () => {
     const active = fabricStudio?.fabricCanvas?.getActiveObject();
     if (!active) return;
-    document.getElementById('btn-recon-bold')?.classList.toggle('is-active', active.fontWeight === 'bold');
+    const isBoldActive = active.fontWeight === 'bold' || Number(active.fontWeight) >= 600;
+    document.getElementById('btn-recon-bold')?.classList.toggle('is-active', isBoldActive);
     document.getElementById('btn-recon-italic')?.classList.toggle('is-active', active.fontStyle === 'italic');
     document.getElementById('btn-recon-underline')?.classList.toggle('is-active', !!active.underline);
     document.getElementById('btn-recon-strike')?.classList.toggle('is-active', !!active.linethrough);
@@ -2017,7 +2018,8 @@ function bindReconstructionEvents() {
   document.getElementById('btn-recon-size-inc')?.addEventListener('click', () => stepFontSize(1));
   document.getElementById('btn-recon-bold')?.addEventListener('click', () => {
     const active = fabricStudio?.fabricCanvas?.getActiveObject();
-    const nextWeight = active?.fontWeight === 'bold' ? 'normal' : 'bold';
+    const isBold = active?.fontWeight === 'bold' || Number(active?.fontWeight) >= 600;
+    const nextWeight = isBold ? 'normal' : 'bold';
     fabricStudio?.updateSelectedStyle({ font_weight: nextWeight });
     syncToolbarButtonStates();
   });
