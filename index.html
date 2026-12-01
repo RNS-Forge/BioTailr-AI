@@ -944,8 +944,15 @@
                   <span>Find &amp; Replace</span>
                 </button>
                 <div class="recon-tool-popover recon-fr-popover" id="recon-find-replace-popover" hidden style="display: none;">
-                  <div class="recon-fr-head">
-                    <span>Find &amp; replace</span>
+                  <div class="recon-fr-head" id="recon-fr-drag-handle" title="Drag to move">
+                    <span class="recon-fr-title">
+                      <svg class="recon-fr-grip" width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true">
+                        <circle cx="2.5" cy="2.5" r="1.15"/><circle cx="7.5" cy="2.5" r="1.15"/>
+                        <circle cx="2.5" cy="7" r="1.15"/><circle cx="7.5" cy="7" r="1.15"/>
+                        <circle cx="2.5" cy="11.5" r="1.15"/><circle cx="7.5" cy="11.5" r="1.15"/>
+                      </svg>
+                      <span>Find &amp; replace</span>
+                    </span>
                     <div class="recon-fr-nav">
                       <span class="recon-fr-count" id="recon-fr-count">0 matches</span>
                       <button type="button" class="recon-fr-nav-btn" id="btn-recon-fr-prev" title="Previous match" disabled>&lsaquo;</button>

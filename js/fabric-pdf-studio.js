@@ -44,6 +44,8 @@ export class FabricPdfStudio {
     this._clipboardObject = null;
     this._copiedStyle = null;
     this._stylePainterActive = false;
+    this._findHighlightMatches = [];
+    this._findHighlightActiveKey = null;
     this._pillEl = null;
     this._ctxMenuEl = null;
     this._modalEl = null;
@@ -1044,6 +1046,118 @@ export class FabricPdfStudio {
       emitSelection();
       this.onStateChange({ type: 'modified' });
     });
+
+    fc.on('after:render', ({ ctx }) => {
+      if (ctx === fc.contextContainer) {
+        this._drawFindHighlights(ctx, fc);
+      }
+    });
+  }
+
+  /**
+   * Store Find & Replace match spans and highlight them directly on the canvas.
+   * Non-destructive: drawn via after:render overlay without mutating document styles.
+   */
+  setFindHighlights(matches = [], activeHit = null) {
+    this._findHighlightMatches = Array.isArray(matches) ? matches : [];
+    this._findHighlightActiveKey = activeHit
+      ? `${activeHit.pageIndex}:${activeHit.objId}:${activeHit.start}:${activeHit.length}`
+      : null;
+    this.fabricCanvas?.requestRenderAll();
+  }
+
+  clearFindHighlights() {
+    if (!this._findHighlightMatches.length && !this._findHighlightActiveKey) return;
+    this._findHighlightMatches = [];
+    this._findHighlightActiveKey = null;
+    this.fabricCanvas?.requestRenderAll();
+  }
+
+  _drawFindHighlights(ctx, fc) {
+    if (!this._findHighlightMatches.length || this.viewMode === 'original_pdf') return;
+    const pageMatches = this._findHighlightMatches.filter((m) => m.pageIndex === this.currentPageIndex);
+    if (!pageMatches.length) return;
+
+    const v = fc.viewportTransform || [1, 0, 0, 1, 0, 0];
+    const zoom = Math.max(0.5, fc.getZoom() || 1);
+    const ordered = [];
+    let activeEntry = null;
+    for (const m of pageMatches) {
+      const key = `${m.pageIndex}:${m.objId}:${m.start}:${m.length}`;
+      if (key === this._findHighlightActiveKey) {
+        activeEntry = { m, isActive: true };
+      } else {
+        ordered.push({ m, isActive: false });
+      }
+    }
+    if (activeEntry) ordered.push(activeEntry);
+
+    for (const { m, isActive } of ordered) {
+      const fObj = this.objectMap.get(m.objId);
+      if (!fObj || typeof fObj._getLeftOffset !== 'function') continue;
+      if (!fObj._textLines || !fObj.__charBounds || !fObj.__charBounds.length) {
+        try { fObj.initDimensions?.(); } catch (e) {}
+      }
+      const lines = fObj._textLines || [];
+      if (!lines.length || !fObj.__charBounds) continue;
+
+      const matchStart = m.start;
+      const matchEnd = m.start + m.length;
+      const leftOffset = fObj._getLeftOffset();
+      let topOffset = fObj._getTopOffset();
+      let cursor = 0;
+
+      const rects = [];
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const lineLen = line.length;
+        const heightOfLine = fObj.getHeightOfLine(i);
+        const lineEnd = cursor + lineLen;
+        if (matchEnd > cursor && matchStart < lineEnd && lineLen > 0) {
+          const bounds = fObj.__charBounds[i];
+          if (bounds && bounds.length) {
+            const ovStart = Math.max(matchStart, cursor);
+            const ovEnd = Math.min(matchEnd, lineEnd);
+            const c0 = Math.max(0, Math.min(bounds.length - 1, ovStart - cursor));
+            const c1 = Math.max(c0, Math.min(bounds.length - 1, ovEnd - cursor - 1));
+            const b0 = bounds[c0];
+            const b1 = bounds[c1];
+            if (b0 && b1) {
+              const lineLeft = leftOffset + fObj._getLineLeftOffset(i);
+              const glyphH = heightOfLine / (fObj.lineHeight || 1);
+              const rx = lineLeft + (b0.left || 0) - 1.5;
+              const rw = Math.max(4, ((b1.left || 0) + (b1.width || b1.kernedWidth || 4)) - (b0.left || 0) + 3);
+              const rh = Math.max((fObj.fontSize || 10) * 1.12, glyphH) + 2;
+              const ry = topOffset - 1;
+              rects.push({ rx, ry, rw, rh });
+            }
+          }
+        }
+        topOffset += heightOfLine;
+        const gap = typeof fObj.missingNewlineOffset === 'function' ? fObj.missingNewlineOffset(i, false) : 1;
+        cursor += lineLen + gap;
+      }
+
+      if (!rects.length) continue;
+      const mat = fObj.calcTransformMatrix();
+      ctx.save();
+      ctx.transform(v[0], v[1], v[2], v[3], v[4], v[5]);
+      ctx.transform(mat[0], mat[1], mat[2], mat[3], mat[4], mat[5]);
+      ctx.fillStyle = isActive ? 'rgba(251, 146, 60, 0.42)' : 'rgba(250, 204, 21, 0.36)';
+      ctx.strokeStyle = isActive ? '#ea580c' : 'rgba(202, 138, 4, 0.55)';
+      ctx.lineWidth = (isActive ? 1.4 : 0.8) / zoom;
+      for (const { rx, ry, rw, rh } of rects) {
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(rx, ry, rw, rh, 2);
+        } else {
+          ctx.rect(rx, ry, rw, rh);
+        }
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   // ─── Studio Actions ─────────────────────────────────────────────────────────

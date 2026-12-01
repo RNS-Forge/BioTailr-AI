@@ -2089,6 +2089,18 @@ function bindReconstructionEvents() {
   document.getElementById('btn-recon-delete')?.addEventListener('click', () => fabricStudio?.deleteSelected());
 
   // Selected object style controls
+  const frPopover = document.getElementById('recon-find-replace-popover');
+  const resetFrPosition = () => {
+    if (!frPopover) return;
+    frPopover.classList.remove('is-dragging');
+    frPopover.style.position = '';
+    frPopover.style.left = '';
+    frPopover.style.top = '';
+    frPopover.style.right = '';
+    frPopover.style.bottom = '';
+    frPopover.style.margin = '';
+  };
+
   const closeReconPopovers = (exceptId = null) => {
     ['recon-spacing-popover', 'recon-transparency-popover', 'recon-position-popover', 'recon-find-replace-popover'].forEach((id) => {
       if (id === exceptId) return;
@@ -2097,6 +2109,10 @@ function bindReconstructionEvents() {
         el.hidden = true;
         el.style.display = 'none';
         el.classList.remove('is-open', 'open');
+      }
+      if (id === 'recon-find-replace-popover') {
+        resetFrPosition();
+        fabricStudio?.clearFindHighlights?.();
       }
     });
     if (exceptId !== 'recon-spacing-popover') document.getElementById('btn-recon-spacing')?.classList.remove('is-active');
@@ -2117,7 +2133,48 @@ function bindReconstructionEvents() {
     pop.classList.toggle('is-open', nextOpen);
     pop.classList.toggle('open', nextOpen);
     btn?.classList.toggle('is-active', nextOpen);
+    if (!nextOpen && popId === 'recon-find-replace-popover') {
+      resetFrPosition();
+      fabricStudio?.clearFindHighlights?.();
+    }
   };
+
+  // Drag handler for Find & Replace card header
+  const frDragHandle = document.getElementById('recon-fr-drag-handle');
+  if (frDragHandle && frPopover) {
+    frDragHandle.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('button')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = frPopover.getBoundingClientRect();
+      frPopover.style.position = 'fixed';
+      frPopover.style.left = `${rect.left}px`;
+      frPopover.style.top = `${rect.top}px`;
+      frPopover.style.right = 'auto';
+      frPopover.style.bottom = 'auto';
+      frPopover.style.margin = '0';
+      frPopover.classList.add('is-dragging');
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origLeft = rect.left;
+      const origTop = rect.top;
+      const onMove = (ev) => {
+        const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+        const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+        const nextLeft = Math.min(maxLeft, Math.max(8, origLeft + (ev.clientX - startX)));
+        const nextTop = Math.min(maxTop, Math.max(8, origTop + (ev.clientY - startY)));
+        frPopover.style.left = `${Math.round(nextLeft)}px`;
+        frPopover.style.top = `${Math.round(nextTop)}px`;
+      };
+      const onUp = () => {
+        frPopover.classList.remove('is-dragging');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  }
 
   // Find & Replace controller for Reconstructed PDF
   const frFindInput = document.getElementById('recon-fr-find');
@@ -2166,6 +2223,7 @@ function bindReconstructionEvents() {
     if (frRepAllBtn) frRepAllBtn.disabled = total === 0;
     if (total === 0) {
       if (frCountEl) frCountEl.textContent = (frFindInput?.value || '') ? '0 matches' : '0 matches';
+      fabricStudio?.clearFindHighlights?.();
       return;
     }
     frIndex = ((frIndex % total) + total) % total;
@@ -2175,10 +2233,23 @@ function bindReconstructionEvents() {
       if (fabricStudio.currentPageIndex !== hit.pageIndex) {
         await fabricStudio.goToPage(hit.pageIndex);
       }
+      fabricStudio.setFindHighlights?.(frMatches, hit);
       const fObj = fabricStudio.objectMap?.get(hit.objId);
       if (fObj && fabricStudio.fabricCanvas) {
         fabricStudio.fabricCanvas.setActiveObject(fObj);
         fabricStudio.fabricCanvas.requestRenderAll();
+        const scrollHost = document.getElementById('studio-right-canvas');
+        const lowerCvs = fabricStudio.fabricCanvas.lowerCanvasEl;
+        if (scrollHost && lowerCvs) {
+          const cRect = lowerCvs.getBoundingClientRect();
+          const hRect = scrollHost.getBoundingClientRect();
+          const zoom = fabricStudio.fabricCanvas.getZoom() || 1;
+          const objTopInHost = cRect.top - hRect.top + scrollHost.scrollTop + (fObj.top || 0) * zoom;
+          const objH = (fObj.height || 20) * zoom;
+          if (objTopInHost < scrollHost.scrollTop + 40 || objTopInHost + objH > scrollHost.scrollTop + scrollHost.clientHeight - 40) {
+            scrollHost.scrollTo({ top: Math.max(0, objTopInHost - scrollHost.clientHeight * 0.32), behavior: 'smooth' });
+          }
+        }
         const found = docStore?.findObject(hit.pageIndex, hit.objId);
         if (found) renderSelectedObjectInspector({ multi: false, ...found });
       }
@@ -2295,6 +2366,11 @@ function bindReconstructionEvents() {
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.recon-pop-anchor')) {
+      closeReconPopovers('recon-find-replace-popover');
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && frPopover && !frPopover.hidden) {
       closeReconPopovers();
     }
   });

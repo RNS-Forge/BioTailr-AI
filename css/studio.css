@@ -2163,7 +2163,7 @@ textarea.correction-textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  z-index: 180 !important;
+  z-index: 1400 !important;
 }
 
 .recon-fr-head {
@@ -2174,6 +2174,30 @@ textarea.correction-textarea:focus {
   font-size: 0.78rem;
   font-weight: 700;
   color: #0f172a;
+  cursor: grab;
+  user-select: none;
+  margin: -4px -4px 0 -4px;
+  padding: 4px;
+  border-radius: 8px;
+}
+
+.recon-fr-popover.is-dragging .recon-fr-head {
+  cursor: grabbing;
+}
+
+.recon-fr-popover.is-dragging {
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.22) !important;
+}
+
+.recon-fr-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.recon-fr-grip {
+  color: #94a3b8;
+  flex-shrink: 0;
 }
 
 .recon-fr-nav {
