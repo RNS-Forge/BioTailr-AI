@@ -779,12 +779,12 @@ input.role-input-field::placeholder {
 
 /* Left Panel: ATS Ruleset & Interactive Feedback */
 .studio-left-sidebar {
-  width: 380px;
-  min-width: 300px;
+  width: 424px;
+  min-width: 348px;
   max-width: 680px;
   flex-shrink: 0;
   background: #ffffff;
-  padding: 1.5rem 1.25rem;
+  padding: 1.25rem 1rem;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
@@ -1101,15 +1101,16 @@ textarea.correction-textarea:focus {
 }
 
 .s-tab-btn {
-  flex: 1;
-  display: flex;
+  flex: 1 1 auto;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 0.5rem 0.75rem;
+  gap: 4px;
+  padding: 0.44rem 0.42rem;
   font-family: var(--font-brand);
-  font-size: 0.82rem;
+  font-size: 0.71rem;
   font-weight: 600;
+  white-space: nowrap;
   color: var(--text-muted);
   background: transparent;
   border: none;
@@ -2095,6 +2096,76 @@ textarea.correction-textarea:focus {
   padding: 0;
   cursor: pointer;
   background: transparent;
+}
+
+.recon-object-toolbar [hidden] {
+  display: none !important;
+}
+
+.recon-object-toolbar button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+#btn-recon-add-block-side {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.recon-live-editor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recon-live-block-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recon-live-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.72rem;
+}
+
+.recon-live-block-role {
+  background: #eef2ff;
+  color: #3730a3;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  letter-spacing: 0.03em;
+}
+
+.recon-live-block-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-family: var(--font-brand, Inter, sans-serif);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: #0f172a;
+  resize: vertical;
+  min-height: 36px;
+}
+
+.recon-live-block-input:focus {
+  outline: none;
+  border-color: var(--brand-teal);
+  box-shadow: 0 0 0 2px rgba(0, 180, 159, 0.14);
 }
 
 .recon-btn-danger:hover {

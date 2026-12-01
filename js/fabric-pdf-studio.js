@@ -912,7 +912,10 @@ export class FabricPdfStudio {
       }
       if (active.type === 'activeSelection' || active.type === 'activeselection') {
         const ids = (active.getObjects?.() || []).map(o => o.bioTailrId).filter(Boolean);
-        this.onSelectionChange({ multi: true, ids });
+        const hits = ids.map(id => this.store.findObject(this.currentPageIndex, id)).filter(Boolean);
+        const ugrp = hits.find(h => h.obj?.group_id && /_ugrp_/.test(h.obj.group_id))?.obj?.group_id || null;
+        const allSameGroup = Boolean(ugrp) && hits.every(h => h.obj?.group_id === ugrp);
+        this.onSelectionChange({ multi: true, ids, userGroupId: allSameGroup ? ugrp : null });
         this._hideFloatingPill();
         return;
       }
@@ -1144,6 +1147,9 @@ export class FabricPdfStudio {
       if ('font_weight' in stylePatch) {
         this.store.updateObjectStyle(this.currentPageIndex, active.bioTailrId, { font_weight_css: stylePatch.font_weight });
       }
+      if ('align' in stylePatch && stylePatch.align !== 'justify') {
+        hit.obj.wrapped_lines = null;
+      }
       if (active.styles && Object.keys(active.styles).length > 0) {
         const charPatch = {};
         if ('font_family' in stylePatch) charPatch.fontFamily = nextFont;
@@ -1163,13 +1169,23 @@ export class FabricPdfStudio {
       }
       active.set({ ...patchObj, dirty: true });
     } else if (hit.collection === 'vectors' || hit.collection === 'icons') {
-      const fillCol = hit.obj.style.fill_color || hit.obj.style.color || 'transparent';
+      const st = hit.obj.style || {};
+      const isStrokeOnly = hit.collection === 'vectors' && (hit.obj.shape_type === 'line' || !st.fill_color);
+      if ('color' in stylePatch && isStrokeOnly) {
+        this.store.updateObjectStyle(this.currentPageIndex, active.bioTailrId, { stroke_color: stylePatch.color, fill_color: null }, false);
+      }
+      const nextFill = hit.obj.style.fill_color || 'transparent';
+      const nextStroke = hit.obj.style.stroke_color || null;
       if (active.type === 'group' && active.getObjects) {
-        active.getObjects().forEach(ch => ch.set({ fill: fillCol, opacity: hit.obj.style.opacity ?? 1 }));
+        active.getObjects().forEach(ch => ch.set({
+          ...(nextFill !== 'transparent' ? { fill: nextFill } : {}),
+          ...(nextStroke ? { stroke: nextStroke } : {}),
+          opacity: hit.obj.style.opacity ?? 1
+        }));
       } else {
         active.set({
-          fill: fillCol,
-          stroke: hit.obj.style.stroke_color || null,
+          fill: isStrokeOnly ? 'transparent' : (hit.obj.style.fill_color || hit.obj.style.color || 'transparent'),
+          stroke: hit.obj.style.stroke_color || (isStrokeOnly ? hit.obj.style.color : null),
           opacity: hit.obj.style.opacity ?? 1
         });
       }
@@ -1230,15 +1246,19 @@ export class FabricPdfStudio {
   async bringForwardSelected() {
     const active = this.fabricCanvas?.getActiveObject();
     if (!active?.bioTailrId) return;
-    this.store.reorderLayer(this.currentPageIndex, active.bioTailrId, 'forward');
-    await this.render();
+    const id = active.bioTailrId;
+    this.store.reorderLayer(this.currentPageIndex, id, 'forward');
+    await this._selectAndRenderById(id);
+    this.onStateChange({ type: 'layer' });
   }
 
   async sendBackwardSelected() {
     const active = this.fabricCanvas?.getActiveObject();
     if (!active?.bioTailrId) return;
-    this.store.reorderLayer(this.currentPageIndex, active.bioTailrId, 'backward');
-    await this.render();
+    const id = active.bioTailrId;
+    this.store.reorderLayer(this.currentPageIndex, id, 'backward');
+    await this._selectAndRenderById(id);
+    this.onStateChange({ type: 'layer' });
   }
 
   async groupSelected() {
@@ -1246,18 +1266,43 @@ export class FabricPdfStudio {
     if (!active || !(active.type === 'activeSelection' || active.type === 'activeselection')) return;
     const ids = (active.getObjects?.() || []).map(o => o.bioTailrId).filter(Boolean);
     if (ids.length < 2) return;
-    this.store.createUserGroup(this.currentPageIndex, ids);
+    const grp = this.store.createUserGroup(this.currentPageIndex, ids);
+    await this.render();
+    const F = window.fabric;
+    if (grp && F?.ActiveSelection && this.fabricCanvas) {
+      const fObjs = ids.map(id => this.objectMap.get(id)).filter(Boolean);
+      if (fObjs.length >= 2) {
+        const sel = new F.ActiveSelection(fObjs, { canvas: this.fabricCanvas });
+        this.fabricCanvas.setActiveObject(sel);
+        this.fabricCanvas.requestRenderAll();
+        this.onSelectionChange({ multi: true, ids, userGroupId: grp.id });
+      }
+    }
     this.onStateChange({ type: 'grouped' });
   }
 
   async ungroupSelected() {
     const active = this.fabricCanvas?.getActiveObject();
-    if (!active?.bioTailrId) return;
-    const hit = this.store.findObject(this.currentPageIndex, active.bioTailrId);
-    if (hit?.obj?.group_id) {
-      this.store.ungroupUserGroup(this.currentPageIndex, hit.obj.group_id);
-      this.onStateChange({ type: 'ungrouped' });
+    if (!active) return;
+    let groupId = null;
+    if (active.bioTailrId) {
+      const hit = this.store.findObject(this.currentPageIndex, active.bioTailrId);
+      if (hit?.obj?.group_id && /_ugrp_/.test(hit.obj.group_id)) groupId = hit.obj.group_id;
+    } else if (active.type === 'activeSelection' || active.type === 'activeselection') {
+      const objs = active.getObjects?.() || [];
+      for (const o of objs) {
+        const hit = o.bioTailrId ? this.store.findObject(this.currentPageIndex, o.bioTailrId) : null;
+        if (hit?.obj?.group_id && /_ugrp_/.test(hit.obj.group_id)) {
+          groupId = hit.obj.group_id;
+          break;
+        }
+      }
     }
+    if (!groupId) return;
+    this.store.ungroupUserGroup(this.currentPageIndex, groupId);
+    await this.render();
+    this.onSelectionChange(null);
+    this.onStateChange({ type: 'ungrouped' });
   }
 
   async undo() {
